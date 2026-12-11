@@ -56,7 +56,7 @@ export function renderTree(
 
   // Flat preorder keeps a 3000-sentence chain within browser layout and stack limits.
   const stack = done.filter(s => !parents.has(s.id)).reverse().map(sentence => ({
-    sentence, depth: 0, label: orphans.has(sentence.id) ? '待核对的孤立分支' : '起点'
+    sentence, depth: 0, label: orphans.has(sentence.id) ? '待核孤儿分支' : '起点'
   }))
   while (stack.length) {
     const entry = stack.pop()

@@ -6,6 +6,7 @@ build/
 .vite/
 *.tsbuildinfo
 .wrangler/
+.cloudflare/
 .dev.vars*
 .env*
 !.env.example

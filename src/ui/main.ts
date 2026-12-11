@@ -51,7 +51,7 @@ function refreshTree() {
   if (!paper) return
   tree = renderTree(byId('forest'), byId('context-body'), paper.sentences, graph, completed,
     id => activate(id, false), id => select(id, false))
-  byId('map-meta').textContent = completed ? graph.edges.length + ' 条联系 · ' + graph.orphans.length + ' 个候查分支' : ''
+  byId('map-meta').textContent = completed ? graph.edges.length + ' 条联系 · ' + graph.orphans.length + ' 个待核孤儿分支' : ''
   tree.show(selected)
 }
 function updatePage(page: number) {
@@ -74,7 +74,6 @@ function openKeyDialog() {
   secretInput.focus()
 }
 function release() {
-  view?.destroy()
   view = null
   paper?.destroy()
   paper = null
@@ -105,6 +104,7 @@ async function loadDocument(file?: File) {
     reader.replaceChildren(host)
     byId('doc-title').textContent = isExample ? '交互示例' : source.name
     byId('doc-meta').textContent = paper.pageCount + ' 页 · ' + paper.sentences.length + ' 句' + (isExample ? ' · 人工标注' : '')
+      + (paper.emptyPages.length ? ' · ' + paper.emptyPages.length + ' 页无可提取文字' : '')
     demoButton.hidden = isExample
     byId('sample-label').hidden = true
     pager.hidden = false

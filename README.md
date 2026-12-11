@@ -5,7 +5,7 @@
 ## 使用
 
 1. 打开即显示带人工标注的示例论文，可以直接体验原文与逻辑树的联动。
-2. 选择或拖入带文字层的 PDF。浏览器通过 pdf2md 转为 Markdown，并将清洗后的句子对应回原页位置。扫描件需先做 OCR。
+2. 选择或拖入不超过 50 MiB 且带文字层的 PDF。浏览器通过 pdf2md 转为 Markdown，并将清洗后的句子对应回原页位置。扫描件需先做 OCR。
 3. 选择「分析句间关系」，输入自己的 OpenAI API 密钥。本站 Worker 将候选句、上下文和判定问题发送给 Decisions API。费用计入该密钥对应的 OpenAI 项目。
 4. 悬浮原文句子查看深色高亮，点击固定选择。选中逻辑树节点可返回原文，查看该句承接的前文和后续展开。
 
@@ -21,7 +21,7 @@ PDF、密钥和分析结果只用于当前页面会话。应用没有上传原�
 
 ## 开发
 
-使用 Node.js 24 和 npm。在项目根目录运行：
+使用 Node.js 24.22 或更高的 24.x 版本和 npm。在项目根目录运行：
 
 ```sh
 npm ci
@@ -31,7 +31,9 @@ npm test
 npm run build
 ```
 
-静态站点由 Vite 构建到 `dist/`。Cloudflare Worker 提供同源 `POST /api/analyze`，每批处理最多 12 个目标句，按整篇文档中的句子编号返回主边、交叉边和独立根。单次提交上限为 3000 句、每句 8000 个 UTF-16 代码单元、JSON 请求体 2 MiB。接口用本次请求携带的 Bearer 密钥访问 OpenAI。
+运行 `npm run dev` 同时启动网页与本地 Worker。生产构建输出位于 `.cloudflare/output/v1`。在已获项目部署权限的环境中，`npm run deploy:built` 上传已构建版本，`npm run deploy` 会先重新构建。项目的 Worker 名称是 `logicmap`，自定义域名为 `paper.thanejoss.com`。
+
+Cloudflare Worker 提供同源 `POST /api/analyze`，每批处理最多 12 个目标句，按整篇文档中的句子编号返回主边、交叉边和独立根。单次提交上限为 3000 句、每句 8000 个 UTF-16 代码单元、JSON 请求体 2 MiB。接口用本次请求携带的 Bearer 密钥访问 OpenAI。
 
 协作规范取自 [ThaneJoss/Agents.md](https://github.com/ThaneJoss/Agents.md)。PR 和主分支的质量检查复用 [ThaneJoss/github-ci](https://github.com/ThaneJoss/github-ci)。
 

@@ -41,7 +41,7 @@ export async function mountReader(
     shell.className = 'logic-pdf-page'
     shell.dataset.page = String(index + 1)
     shell.setAttribute('role', 'group')
-    shell.setAttribute('aria-label', 'Page ' + (index + 1))
+    shell.setAttribute('aria-label', '第 ' + (index + 1) + ' 页')
     shell.style.aspectRatio = initial.width + ' / ' + initial.height
     root.append(shell)
     return { shell, page: index + 1, revision: 0, active: false }
@@ -123,7 +123,7 @@ export async function mountReader(
       reveal()
     } catch (error) {
       if (revision !== slot.revision) return
-      slot.shell.textContent = 'Page ' + slot.page + ' could not be rendered. ' + (error instanceof Error ? error.message : '')
+      slot.shell.textContent = '第 ' + slot.page + ' 页渲染失败。' + (error instanceof Error ? error.message : '')
     }
   }
   function resize() {

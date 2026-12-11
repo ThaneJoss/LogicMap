@@ -59,15 +59,18 @@ export function segmentMarkdown(markdown: string) {
   const segmenter = new Intl.Segmenter(undefined, { granularity: 'sentence' })
   for (const paragraph of paragraphs) {
     let full = ''
-    const spans = paragraph.parts.map(part => {
+    const spans: { page: number; start: number; end: number }[] = []
+    for (const part of paragraph.parts) {
       if (full && !/[\p{Script=Han}]$/u.test(full)) {
-        if (full.endsWith('-') && /^\p{Ll}/u.test(part.text)) full = full.slice(0, -1)
-        else full += ' '
+        if (full.endsWith('-') && /^\p{Ll}/u.test(part.text)) {
+          full = full.slice(0, -1)
+          spans[spans.length - 1].end--
+        } else full += ' '
       }
       const start = full.length
       full += part.text
-      return { page: part.page, start, end: full.length }
-    })
+      spans.push({ page: part.page, start, end: full.length })
+    }
     let start = 0
     for (const segment of segmenter.segment(full)) {
       const end = segment.index + segment.segment.length
@@ -130,7 +133,7 @@ export function mapPageRuns(runs: string[], fragments: PageFragment[]) {
     }
     return pos
   }
-  function claim(id: string, pos: number, length: number) {
+  function claim(id: string, pos: number, length: number, prefix = '', suffix = '') {
     const end = pos + length
     used.fill(1, pos, end)
     for (let i = pos; i < end;) {
@@ -139,7 +142,15 @@ export function mapPageRuns(runs: string[], fragments: PageFragment[]) {
       while (i < end && coordinates[i].item === first.item) last = coordinates[i++]
       let list = ranges.get(first.item)
       if (!list) ranges.set(first.item, list = [])
-      list.push({ id, start: first.start, end: last.end })
+      let startOffset = first.start
+      let endOffset = last.end
+      if (first === coordinates[pos] && runs[first.item].slice(0, startOffset).endsWith(prefix)) {
+        startOffset -= prefix.length
+      }
+      if (last === coordinates[end - 1] && runs[last.item].slice(endOffset).startsWith(suffix)) {
+        endOffset += suffix.length
+      }
+      list.push({ id, start: startOffset, end: endOffset })
     }
     cursor = end
   }
@@ -150,7 +161,9 @@ export function mapPageRuns(runs: string[], fragments: PageFragment[]) {
     let pos = locate(needle, cursor)
     if (pos === -1) pos = locate(needle, 0)
     if (pos >= 0) {
-      claim(fragment.id, pos, needle.length)
+      const prefix = fragment.text.match(/^[^\p{L}\p{N}\p{M}\s]+/u)?.[0]
+      const suffix = fragment.text.match(/[^\p{L}\p{N}\p{M}\s]+$/u)?.[0]
+      claim(fragment.id, pos, needle.length, prefix, suffix)
       continue
     }
     // PDF reading order may interleave columns. In that case link only

@@ -4,22 +4,28 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=24.0.0 <25"
+    "node": ">=24.22.0 <25"
   },
   "scripts": {
-    "dev:ui": "node scripts/prepare-pdf-assets.mjs && vite",
     "lint": "oxlint src",
     "typecheck": "tsc --noEmit",
     "test": "node --test",
-    "build": "node scripts/prepare-pdf-assets.mjs && vite build"
+    "build": "node scripts/prepare-pdf-assets.mjs && cf build",
+    "dev": "node scripts/prepare-pdf-assets.mjs && cf dev",
+    "deploy:built": "cf deploy --prebuilt",
+    "deploy": "npm run build && npm run deploy:built"
   },
   "devDependencies": {
+    "@cloudflare/vite-plugin": "2.0.3",
+    "@types/node": "24.19.5",
+    "cf": "1.1.0",
     "oxlint": "1.97.0",
     "typescript": "7.0.2",
     "vite": "8.4.2"
   },
   "dependencies": {
     "@opendocsg/pdf2md": "0.4.1",
-    "pdfjs-dist": "5.4.624"
+    "pdfjs-dist": "5.4.624",
+    "unpdf": "1.9.1"
   }
 }

@@ -12,8 +12,8 @@ button { cursor: pointer }
 button:disabled { opacity: .48; cursor: default }
 [hidden] { display: none !important }
 :where(a,button,input,select,[tabindex]):focus-visible { outline: 3px solid #2563eb; outline-offset: 3px }
-.skip { position: fixed; top: -6rem; left: 1rem; z-index: 99; background: #162c50; color: white; padding: .5rem 1rem; border-radius: 8px }
-.skip:focus { top: .7rem }
+.skip { clip-path: inset(100%); opacity: 0; position: fixed; top: -6rem; left: 1rem; z-index: 99; background: #162c50; color: white; padding: .5rem 1rem; border-radius: 8px }
+.skip:focus-visible { clip-path: none; opacity: 1; top: .7rem }
 .shell { max-width: 1530px; margin-inline: auto; padding-inline: clamp(18px, 4vw, 72px) }
 .mast { background: var(--paper); border-bottom: 1px solid var(--line) }
 .bar { height: 64px; display: flex; align-items: center; justify-content: space-between }
