@@ -1,0 +1,115 @@
+%PDF-1.4
+%“Œ‹ž ReportLab Generated PDF document (opensource)
+1 0 obj
+<<
+/F1 2 0 R /F2 3 0 R /F3 4 0 R /F4 5 0 R
+>>
+endobj
+2 0 obj
+<<
+/BaseFont /Helvetica /Encoding /WinAnsiEncoding /Name /F1 /Subtype /Type1 /Type /Font
+>>
+endobj
+3 0 obj
+<<
+/BaseFont /Times-Bold /Encoding /WinAnsiEncoding /Name /F2 /Subtype /Type1 /Type /Font
+>>
+endobj
+4 0 obj
+<<
+/BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding /Name /F3 /Subtype /Type1 /Type /Font
+>>
+endobj
+5 0 obj
+<<
+/BaseFont /Times-Roman /Encoding /WinAnsiEncoding /Name /F4 /Subtype /Type1 /Type /Font
+>>
+endobj
+6 0 obj
+<<
+/Contents 10 0 R /MediaBox [ 0 0 510 670 ] /Parent 9 0 R /Resources <<
+/Font 1 0 R /ProcSet [ /PDF /Text /ImageB /ImageC /ImageI ]
+>> /Rotate 0 /Trans <<
+
+>> 
+  /Type /Page
+>>
+endobj
+7 0 obj
+<<
+/PageMode /UseNone /Pages 9 0 R /Type /Catalog
+>>
+endobj
+8 0 obj
+<<
+/Author (LogicMap) /CreationDate (D:20000101000000+00'00') /Creator (anonymous) /Keywords () /ModDate (D:20000101000000+00'00') /Producer (ReportLab PDF Library - \(opensource\)) 
+  /Subject (unspecified) /Title (Selective ranking for efficient document retrieval) /Trapped /False
+>>
+endobj
+9 0 obj
+<<
+/Count 1 /Kids [ 6 0 R ] /Type /Pages
+>>
+endobj
+10 0 obj
+<<
+/Length 1514
+>>
+stream
+1 0 0 1 0 0 cm  BT /F1 12 Tf 14.4 TL ET
+.721569 .784314 .901961 RG
+2 w
+n 43 623 m 467 623 l S
+.086275 .152941 .215686 rg
+BT /F2 28 Tf 33.6 TL ET
+BT 1 0 0 1 43 580 Tm 30 TL (Selective ranking for efficient) Tj T* (document retrieval) Tj T* ET
+.141176 .309804 .537255 rg
+BT /F3 12 Tf 14.4 TL ET
+BT 1 0 0 1 43 502 Tm 18 TL (Abstract) Tj T* ET
+.156863 .203922 .25098 rg
+BT /F4 14 Tf 16.8 TL ET
+BT 1 0 0 1 43 481 Tm 19 TL (Comparing a query with every passage makes long-document retrieval) Tj T* (expensive. We test whether a small set of passages can preserve retrieval) Tj T* (quality. A lightweight filter selects passages before a ranking model) Tj T* (evaluates them.) Tj T* ET
+.141176 .309804 .537255 rg
+BT /F3 12 Tf 14.4 TL ET
+BT 1 0 0 1 43 387 Tm 18 TL (Findings) Tj T* ET
+.156863 .203922 .25098 rg
+BT /F4 14 Tf 16.8 TL ET
+BT 1 0 0 1 43 366 Tm 19 TL (Filtering reduced median query latency from 180 to 112 milliseconds.) Tj T* (Recall at ten stayed within one percentage point of the unfiltered baseline.) Tj T* (Together, these results suggest that selective ranking can reduce latency) Tj T* (while retaining relevant passages.) Tj T* ET
+.141176 .309804 .537255 rg
+BT /F3 12 Tf 14.4 TL ET
+BT 1 0 0 1 43 272 Tm 18 TL (Dataset) Tj T* ET
+.156863 .203922 .25098 rg
+BT /F4 14 Tf 16.8 TL ET
+BT 1 0 0 1 43 251 Tm 19 TL (The evaluation set contains queries in six languages. Two of those) Tj T* (languages have fewer than one hundred labeled examples.) Tj T* ET
+.831373 .858824 .87451 RG
+.6 w
+n 43 35 m 467 35 l S
+ 
+endstream
+endobj
+xref
+0 11
+0000000000 65535 f 
+0000000061 00000 n 
+0000000122 00000 n 
+0000000229 00000 n 
+0000000337 00000 n 
+0000000449 00000 n 
+0000000558 00000 n 
+0000000752 00000 n 
+0000000820 00000 n 
+0000001122 00000 n 
+0000001181 00000 n 
+trailer
+<<
+/ID 
+[<f585cb771daed4fd559c3580ae975832><f585cb771daed4fd559c3580ae975832>]
+% ReportLab generated PDF document -- digest (opensource)
+
+/Info 8 0 R
+/Root 7 0 R
+/Size 11
+>>
+startxref
+2747
+%%EOF

@@ -1,0 +1,122 @@
+import { analyzeSentences, DecisionsError } from './analysis/index.ts';
+
+interface Bindings {
+  ASSETS: { fetch(request: Request): Promise<Response> };
+}
+
+interface Sentence {
+  id: string;
+  text: string;
+  page: number;
+  section?: string;
+}
+
+class RequestError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const maxBytes = 2 * 1024 * 1024;
+
+function json(value: unknown, status = 200) {
+  return Response.json(value, { status, headers: {
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer'
+  } });
+}
+
+async function readPayload(request: Request): Promise<unknown> {
+  if (Number(request.headers.get('Content-Length')) > maxBytes) {
+    throw new RequestError(413, '文档文本超过 2 MiB，请按章节拆分后再分析。');
+  }
+  const reader = request.body?.getReader();
+  if (!reader) throw new RequestError(400, '请求正文为空。');
+  const decoder = new TextDecoder();
+  let body = '';
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxBytes) {
+        await reader.cancel();
+        throw new RequestError(413, '文档文本超过 2 MiB，请按章节拆分后再分析。');
+      }
+      body += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  try {
+    return JSON.parse(body + decoder.decode());
+  } catch {
+    throw new RequestError(400, '请求正文不是有效的 JSON。');
+  }
+}
+
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseAnalysis(value: unknown) {
+  if (!record(value) || !Array.isArray(value.sentences) || !value.sentences.length) {
+    throw new RequestError(400, '请先导入含有可提取文字的 PDF。');
+  }
+  if (value.sentences.length > 3000) {
+    throw new RequestError(413, '一次最多分析 3000 个句子，请按章节拆分 PDF。');
+  }
+  const { start, count } = value;
+  if (typeof start !== 'number' || !Number.isInteger(start) || start < 0 || start >= value.sentences.length ||
+      typeof count !== 'number' || !Number.isInteger(count) || count < 1 || count > 12) {
+    throw new RequestError(400, '分析范围无效，每批最多 12 句。');
+  }
+  const ids = new Set<string>();
+  const sentences = value.sentences.map((item: unknown, index): Sentence => {
+    if (!record(item) || typeof item.id !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(item.id) ||
+        ids.has(item.id) || typeof item.text !== 'string' || !item.text.trim() || item.text.length > 8000 ||
+        typeof item.page !== 'number' || !Number.isSafeInteger(item.page) || item.page < 1 ||
+        (item.section !== undefined && (typeof item.section !== 'string' || item.section.length > 512))) {
+      throw new RequestError(400, `第 ${index + 1} 句的文本、页码或编号无效。`);
+    }
+    ids.add(item.id);
+    return { id: item.id, text: item.text.trim(), page: item.page,
+      ...(typeof item.section === 'string' && { section: item.section }) };
+  });
+  return { sentences, start, count: Math.min(count, sentences.length - start) };
+}
+
+export default {
+  async fetch(request: Request, env: Bindings): Promise<Response> {
+    const url = new URL(request.url);
+    if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
+    if (url.pathname !== '/api/analyze') return json({ error: '接口不存在。' }, 404);
+    if (request.method !== 'POST') {
+      const response = json({ error: '请使用 POST。' }, 405);
+      response.headers.set('Allow', 'POST');
+      return response;
+    }
+    const origin = request.headers.get('Origin');
+    if (origin && origin !== url.origin) return json({ error: '仅接受同源请求。' }, 403);
+    const auth = /^Bearer (\S{1,512})$/i.exec(request.headers.get('Authorization') ?? '');
+    if (!auth) return json({ error: '需要本次分析使用的 OpenAI API 密钥。' }, 401);
+    if (request.headers.get('Content-Type')?.split(';')[0]?.trim() !== 'application/json') {
+      return json({ error: '请以 JSON 格式提交清洗后的句子。' }, 415);
+    }
+    try {
+      const { sentences, start, count } = parseAnalysis(await readPayload(request));
+      const result = await analyzeSentences(sentences, { OPENAI_API_KEY: auth[1] }, { start, count, signal: request.signal });
+      return json(result);
+    } catch (error) {
+      if (error instanceof RequestError || error instanceof DecisionsError) {
+        return json({ error: error.message }, error.status);
+      }
+      return json({ error: '分析服务暂时不可用，请稍后重试。' }, 502);
+    }
+  }
+};
