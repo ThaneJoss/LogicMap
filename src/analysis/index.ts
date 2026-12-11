@@ -46,7 +46,7 @@ interface ChoiceQuestion {
   type: 'choice';
   name: string;
   instructions: string;
-  choices: {value: string}[];
+  choices: {value: string; description: string}[];
 }
 
 interface Answer {
@@ -54,8 +54,19 @@ interface Answer {
   confidence: number;
 }
 
-const RELATION_CHOICES = [...Object.keys(RELATIONS), 'none', 'unclear'].map(value => ({value}));
-const ROLE_CHOICES = ['anchor', 'dependent'].map(value => ({value}));
+const RELATION_CHOICES = [
+  ...Object.entries(RELATIONS).map(([value, relation]) => ({value, description: relation.definition})),
+  {value: 'none', description: 'The pair has no identifiable direct discourse link.'},
+  {value: 'unclear', description: 'Insufficient context to classify this pair.'},
+];
+const ROLE_CHOICES = [
+  {value: 'anchor', description: 'The sentence states the research objective, or opens a section with an identifiable role in that objective.'},
+  {value: 'dependent', description: 'The sentence needs an antecedent or its purpose in this manuscript is unclear.'},
+];
+
+function evidenceId(index: number) {
+  return 'S' + (index + 1);
+}
 const BATCH_SIZE = 12;
 const MIN_EDGE_CONFIDENCE = 0.55;
 const MIN_CROSSLINK_CONFIDENCE = 0.75;
@@ -68,7 +79,6 @@ const RUBRIC = [
   'Example: A reports accuracy. B claims, “Therefore our system runs faster.” Choose gap unless other contextual evidence establishes speed.',
   'Example: A reports reduced latency. B attributes the reduction to caching. Choose causal_reason. Reversing the pair may change the relation.',
   'Example: A proposes caching documents. B reports that with the cache median latency fell from 100 ms to 60 ms. Choose consequence, a measured outcome of the intervention. Reserve method for B describing the procedure itself.',
-  ...Object.entries(RELATIONS).map(([key, relation]) => key + ': ' + relation.definition),
 ].join('\n');
 
 /** Only antecedents precede their target in reading order. Consumers can join independent batches by ID. */
@@ -98,18 +108,18 @@ export async function analyzeSentences(sentences: readonly AnalysisSentence[], e
       for (const index of [...sources, target - 1, target, target + 1]) context.add(index);
       questions.push({
         type: 'choice', name: 'role_' + target, choices: ROLE_CHOICES,
-        instructions: 'Can sentence ' + target + ' stand as a root because its objective or section topic clearly serves the manuscript purpose evident in the supplied excerpts? Choose anchor only with that evidence. Coherence within its own group, introducing a new subject, and having later elaborations do not establish this. Choose dependent when its connection to the main argument needs review.',
+        instructions: 'Can sentence ' + evidenceId(target) + ' stand as a root because its objective or section topic clearly serves the manuscript purpose evident in the supplied excerpts? Choose anchor only with that evidence. Coherence within its own group, introducing a new subject, and having later elaborations do not establish this. Choose dependent when its connection to the main argument needs review.',
       });
       for (const source of sources) {
         questions.push({
           type: 'choice', name: pairName(source, target), choices: RELATION_CHOICES,
-          instructions: 'A = sentence ' + source + ', B = sentence ' + target + '. Classify B relative to A using the supplied definitions.',
+          instructions: 'Classify the direct role of target ' + evidenceId(target) + ' (B) in relation to antecedent ' + evidenceId(source) + ' (A). B is the later sentence. A report of an observed effect of a method is its consequence. If there is no direct connection choose none.',
         });
       }
     }
     const excerpts = [...context].filter(index => index >= 0 && index < sentences.length)
       .sort((a, b) => a - b)
-      .map(index => ({index, section: sentences[index].section, text: sentences[index].text}));
+      .map(index => ({id: evidenceId(index), section: sentences[index].section, text: sentences[index].text}));
     const answers = await requestDecisions(env.OPENAI_API_KEY, questions, excerpts, options.signal);
     for (const [target, sources] of candidates) {
       const targetId = sentences[target].id;
