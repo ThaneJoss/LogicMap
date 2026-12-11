@@ -48,6 +48,11 @@ test('named Decisions results produce a forest and preserve a detached but inter
   ]);
   assert.equal(next.edges[0].label, '解释原因');
   assert.equal(requests.length, 2);
+  const pair = requests[1].questions.find(question => question.name === 'pair_1_2');
+  assert.match(pair.instructions, /target S3 .*antecedent S2/);
+  const excerpts = JSON.parse(requests[1].input[1].content);
+  assert.equal(excerpts.find(entry => entry.id === 'S3').text, sentences[2].text);
+  assert.ok(pair.choices.every(choice => choice.description.length > 0));
 });
 
 test('rejects missing, duplicated, invalid and refused answers without returning a partial graph', async t => {
