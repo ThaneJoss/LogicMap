@@ -1,0 +1,25 @@
+{
+  "name": "logicmap",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0 <25"
+  },
+  "scripts": {
+    "dev:ui": "node scripts/prepare-pdf-assets.mjs && vite",
+    "lint": "oxlint src",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test",
+    "build": "node scripts/prepare-pdf-assets.mjs && vite build"
+  },
+  "devDependencies": {
+    "oxlint": "1.97.0",
+    "typescript": "7.0.2",
+    "vite": "8.4.2"
+  },
+  "dependencies": {
+    "@opendocsg/pdf2md": "0.4.1",
+    "pdfjs-dist": "5.4.624"
+  }
+}

@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f6f7f9">
+    <meta name="description" content="逐句阅读论文，查看句间的承接、证据与展开，定位需要梳理的孤立分支。">
+    <title>LogicMap · 论文逻辑工作台</title>
+    <link rel="icon" href="/src/ui/logo.svg" type="image/svg+xml">
+  </head>
+  <body>
+    <a class="skip" href="#main">跳到工作台</a>
+    <header class="mast"><div class="shell bar">
+      <div class="brand"><img src="/src/ui/logo.svg" alt="" width="35" height="35"><span>LogicMap</span></div>
+      <a class="directory" href="https://thanejoss.com/">应用目录 <span aria-hidden="true">↗</span></a>
+    </div></header>
+    <main id="main" class="shell">
+      <section class="intro" aria-labelledby="title">
+        <div><h1 id="title">论文<span>逻辑</span>工作台</h1>
+          <p>逐句对照原文与论证树，追踪观点的来处，找到尚未接入主线的分支。</p>
+        </div>
+        <div class="drop" id="drop"><div class="drop-text">
+          <strong>拖入 PDF 文档</strong>
+          <span>或从设备选择论文</span>
+        </div><button id="upload" class="primary" type="button"><span aria-hidden="true">↑</span> 上传 PDF</button>
+          <input type="file" id="file" accept=".pdf,application/pdf" hidden>
+        </div>
+      </section>
+      <div id="upload-status" role="status" hidden></div>
+      <section class="desk" aria-labelledby="doc-title">
+        <div class="deskbar"><div class="doc-label"><span class="file-mark" aria-hidden="true"></span><h2 id="doc-title">交互示例</h2><span id="doc-meta"></span></div>
+          <div class="desk-actions"><button type="button" id="demo" class="plain" hidden>返回示例</button><button type="button" id="analyze" class="primary small" hidden>分析句间关系</button><button type="button" id="stop" class="plain" hidden>停止分析</button></div>
+        </div>
+        <div id="analysis-status" role="status" hidden></div>
+        <div class="mobile-switch" aria-label="切换阅读面板">
+          <button type="button" id="tab-paper" aria-pressed="true">文稿原文</button>
+          <button type="button" id="tab-map" aria-pressed="false">逻辑关系树</button>
+        </div>
+        <div class="panels" id="panels">
+          <section class="source-panel" aria-labelledby="source-title">
+            <div class="panelbar"><h3 id="source-title"><span class="ink-dot"></span>文稿原文</h3>
+              <div class="page-tools" id="page-tools" hidden>
+                <button type="button" id="prev" aria-label="上一页">‹</button><span id="pagination"></span><button type="button" id="next" aria-label="下一页">›</button>
+                <select id="zoom" aria-label="缩放页面"><option value="0.8">80%</option><option value="1" selected>100%</option><option value="1.25">125%</option><option value="1.5">150%</option></select>
+              </div><span id="sample-label">示例节选</span>
+            </div>
+            <div id="reader" tabindex="0" aria-label="文稿阅读区"></div>
+          </section>
+          <section class="map-panel" aria-labelledby="map-title">
+            <div class="panelbar"><h3 id="map-title"><span class="tree-symbol" aria-hidden="true">⑂</span>逻辑关系树</h3><span id="map-meta"></span></div>
+            <div class="map-scroll" id="map-scroll" tabindex="0" aria-label="逻辑树节点">
+              <div id="forest"></div>
+            </div>
+            <section class="context" aria-labelledby="context-title"><h4 id="context-title">句子上下文</h4><div id="context-body"></div></section>
+          </section>
+        </div>
+      </section>
+    </main>
+    <dialog id="key-dialog" aria-labelledby="key-title" aria-describedby="key-info">
+      <form id="key-form">
+        <h2 id="key-title">分析句间关系</h2>
+        <p id="key-info">清洗后的论文句子将由本站转发至 OpenAI Decisions API。分析计入你的 OpenAI 项目用量。</p>
+        <label for="key">OpenAI API 密钥</label>
+        <input id="key" type="password" required autocomplete="off" spellcheck="false" placeholder="输入本次分析使用的密钥">
+        <p>密钥仅用于本次请求，不保存到浏览器或服务器。</p>
+        <div class="dialog-actions"><button type="button" id="cancel-key" class="plain">取消</button><button class="primary" type="submit">开始分析</button></div>
+      </form>
+    </dialog>
+    <noscript>请启用 JavaScript 来读取 PDF 和浏览句间关系。</noscript>
+    <script type="module" data-cfasync="false" src="/src/ui/main.ts"></script>
+  </body>
+</html>
