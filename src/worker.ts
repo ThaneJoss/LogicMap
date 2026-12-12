@@ -1,10 +1,12 @@
 import { DecisionsError } from './analysis/index.ts';
-import { analyzeDocument, importDocument } from './archive/index.ts';
+import { handleAuth, readSession, readUsageAccount } from './auth.ts';
+import type { AuthBindings } from './auth.ts';
+import { analyzeDocument, importDocument, monthlyUsage } from './archive/index.ts';
 import type { ArchiveBindings } from './archive/index.ts';
 import { BATCH_SIZE } from './archive/shared.ts';
 import { RequestError } from './request.ts';
 
-interface Bindings extends ArchiveBindings {
+interface Bindings extends ArchiveBindings, AuthBindings {
   ASSETS: { fetch(request: Request): Promise<Response> };
 }
 
@@ -90,6 +92,16 @@ export default {
   async fetch(request: Request, env: Bindings): Promise<Response> {
     const url = new URL(request.url);
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
+    if (url.pathname === '/api/auth/usage' && request.method === 'GET') {
+      try {
+        const user = await readUsageAccount(request, env);
+        if (!user) return json({ error: '无权读取账户用量。' }, 401);
+        return json(await monthlyUsage(env.DB, user.id));
+      } catch {
+        return json({ error: '暂时无法读取论文用量。' }, 503);
+      }
+    }
+    if (url.pathname.startsWith('/api/auth/')) return handleAuth(request, env);
     if (url.pathname !== '/api/analyze' && url.pathname !== '/api/documents') return json({ error: '接口不存在。' }, 404);
     if (request.method !== 'POST') {
       const response = json({ error: '请使用 POST。' }, 405);
@@ -98,15 +110,22 @@ export default {
     }
     const origin = request.headers.get('Origin');
     if (origin !== url.origin) return json({ error: '仅接受同源请求。' }, 403);
+    const user = await readSession(request, env).catch(() => undefined);
+    if (user === undefined) return json({ error: '登录服务暂时不可用，请稍后重试。' }, 503);
+    // A new login in another tab must not attribute an in-flight upload to that account.
+    const expected = request.headers.get('X-LogicMap-User');
+    if (!user || (expected !== null && user.id !== expected)) {
+      return json({ error: '请登录后再导入或分析 PDF。', code: 'login_required' }, 401);
+    }
     try {
-      if (url.pathname === '/api/documents') return json(await importDocument(request, env));
+      if (url.pathname === '/api/documents') return json(await importDocument(request, env, user.id));
       const auth = /^Bearer (\S{1,512})$/i.exec(request.headers.get('Authorization') ?? '');
       if (!auth) return json({ error: '需要本次分析使用的 OpenAI API 密钥。' }, 401);
       if (request.headers.get('Content-Type')?.split(';')[0]?.trim() !== 'application/json') {
         return json({ error: '请以 JSON 格式提交清洗后的句子。' }, 415);
       }
       const payload = parseAnalysis(await readPayload(request));
-      return json(await analyzeDocument(request, env.DB, auth[1], payload));
+      return json(await analyzeDocument(request, env.DB, user.id, auth[1], payload));
     } catch (error) {
       if (error instanceof RequestError) return json({ error: error.message, code: error.code }, error.status);
       if (error instanceof DecisionsError) return json({ error: error.message }, error.status);

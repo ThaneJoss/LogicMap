@@ -3,9 +3,39 @@ import { BATCH_SIZE, fingerprint, sha256 } from '../archive/shared'
 import type { Edge, Graph, Sentence } from './model'
 
 export class DocumentAccessError extends Error {}
+export class LoginRequiredError extends Error {}
+
+export interface User {
+  id: string
+  name: string
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
+}
+
+const sameOrigin = {
+  credentials: 'same-origin', redirect: 'error', cache: 'no-store', mode: 'same-origin',
+  // The Worker checks Origin. The page's no-referrer policy can turn it into "null".
+  referrerPolicy: 'strict-origin'
+} as const
+
+export async function getSession(): Promise<User | null> {
+  const response = await fetch('/api/auth/get-session', { ...sameOrigin, signal: AbortSignal.timeout(10000) })
+  if (!response.ok) throw new Error('暂时无法确认登录状态。')
+  const data: unknown = await response.json()
+  if (data === null) return null
+  if (!isRecord(data) || !isRecord(data.user) || typeof data.user.id !== 'string' || !data.user.id ||
+      typeof data.user.name !== 'string') throw new Error('登录信息格式错误。')
+  return { id: data.user.id, name: data.user.name }
+}
+
+export async function signOut() {
+  const response = await fetch('/api/auth/sign-out', {
+    ...sameOrigin, method: 'POST', signal: AbortSignal.timeout(10000)
+  })
+  const data: unknown = await response.json()
+  if (!response.ok || !isRecord(data) || data.success !== true) throw new Error('未能确认退出登录。')
 }
 
 function isEdge(value: unknown): value is Edge {
@@ -31,25 +61,24 @@ function parseGraph(data: unknown, sentences: readonly Sentence[], start: number
   return { edges: data.edges, roots: data.roots, orphans: data.orphans }
 }
 
-async function post(path: string, headers: Record<string, string>, body: BodyInit, signal: AbortSignal) {
+async function post(path: string, userId: string, headers: Record<string, string>, body: BodyInit, signal: AbortSignal) {
   const response = await fetch(path, {
-    method: 'POST', headers, body, cache: 'no-store', credentials: 'omit', redirect: 'error', signal,
-    // The Worker verifies Origin. The page-wide no-referrer policy can turn it into "null".
-    mode: 'same-origin', referrerPolicy: 'strict-origin'
+    ...sameOrigin, method: 'POST', headers: { ...headers, 'X-LogicMap-User': userId }, body, signal
   })
   const data: unknown = await response.json().catch(() => null)
   if (!response.ok) {
     const message = isRecord(data) && typeof data.error === 'string' ? data.error : '服务返回 ' + response.status + '，请稍后重试。'
+    if (response.status === 401 && isRecord(data) && data.code === 'login_required') throw new LoginRequiredError(message)
     if (isRecord(data) && data.code === 'document_access') throw new DocumentAccessError(message)
     throw new Error(message)
   }
   return data
 }
 
-export async function archiveDocument(file: File, sentences: readonly Sentence[], signal: AbortSignal) {
+export async function archiveDocument(userId: string, file: File, sentences: readonly Sentence[], signal: AbortSignal) {
   const digest = await sha256(await file.arrayBuffer())
   signal.throwIfAborted()
-  const data = await post('/api/documents', {
+  const data = await post('/api/documents', userId, {
     'Content-Type': 'application/pdf',
     'X-Content-SHA256': digest,
     'X-Sentences-SHA256': await fingerprint(sentences),
@@ -64,8 +93,8 @@ export async function archiveDocument(file: File, sentences: readonly Sentence[]
   return { token: data.token, completed: data.completed, graph }
 }
 
-export async function analyzeBatch(sentences: readonly Sentence[], start: number, count: number, token: string, key: string, signal: AbortSignal): Promise<Graph> {
-  const data = await post('/api/analyze', {
+export async function analyzeBatch(userId: string, sentences: readonly Sentence[], start: number, count: number, token: string, key: string, signal: AbortSignal): Promise<Graph> {
+  const data = await post('/api/analyze', userId, {
     'Content-Type': 'application/json', Authorization: 'Bearer ' + key, 'X-Document-Token': token
   }, JSON.stringify({ sentences, start, count }), signal)
   return parseGraph(data, sentences, start, start + count)

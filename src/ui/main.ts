@@ -1,7 +1,8 @@
 import './style.css'
 import { BATCH_SIZE } from '../archive/shared'
 import type { PaperPdf, PdfView } from '../pdf'
-import { analyzeBatch, archiveDocument, DocumentAccessError } from './client'
+import { analyzeBatch, archiveDocument, DocumentAccessError, getSession, LoginRequiredError, signOut } from './client'
+import type { User } from './client'
 import { annotateExample, exampleFile } from './example'
 import { element, emptyGraph } from './model'
 import type { Graph } from './model'
@@ -20,7 +21,13 @@ const secretInput = byId<HTMLInputElement>('key')
 const analyzeButton = byId<HTMLButtonElement>('analyze')
 const retryButton = byId<HTMLButtonElement>('retry-archive')
 const demoButton = byId<HTMLButtonElement>('demo')
+const signOutButton = byId<HTMLButtonElement>('sign-out')
 const pager = byId('page-tools')
+const sessionChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('logicmap-session') : null
+let user: User | null = null
+let checking: Promise<boolean> | null = null
+let checkFailed = false
+let signingOut = false
 let paper: PaperPdf | null = null
 let view: PdfView | null = null
 let tree: TreeView | null = null
@@ -40,6 +47,99 @@ function notice(id: string, message = '', isError = false) {
   node.hidden = !message
   node.classList.toggle('failure', isError)
 }
+
+function displayUser(next: User | null) {
+  user = next
+  byId('login').hidden = !!user
+  byId('account').hidden = !user
+  byId('user-name').textContent = user?.name ?? ''
+  signOutButton.hidden = !user
+  signOutButton.disabled = signingOut
+  byId('login-upload').hidden = !!user
+  byId('upload').hidden = !user || signingOut
+  input.disabled = !user || signingOut
+}
+
+// Remove the old document synchronously, even if loading the example later fails.
+function clearWorkspace() {
+  pendingDocument?.abort()
+  pendingArchive?.abort()
+  analysis?.abort()
+  pendingDocument = pendingArchive = analysis = null
+  input.value = secretInput.value = ''
+  if (dialog.open) dialog.close()
+  paper?.destroy()
+  paper = view = tree = original = documentToken = selected = null
+  graph = emptyGraph()
+  completed = 0
+  for (const id of ['reader', 'forest', 'context-body', 'doc-meta', 'map-meta', 'pagination']) {
+    byId(id).replaceChildren()
+  }
+  byId('doc-title').textContent = '交互示例'
+  demoButton.hidden = pager.hidden = true
+  notice('upload-status')
+  notice('analysis-status')
+  actions()
+}
+
+function refreshSession(): Promise<boolean> {
+  if (signingOut) return Promise.resolve(false)
+  if (checking) return checking
+  const request = getSession().then(next => {
+    if (checking !== request) return false
+    const previous = user
+    displayUser(next)
+    if (previous && previous.id !== next?.id) {
+      clearWorkspace()
+      void loadDocument()
+      notice('session-status', next ? '已切换账户，请重新选择 PDF。' : '登录已失效，请重新登录后上传 PDF。')
+    } else if (checkFailed || (next && !previous)) {
+      notice('session-status')
+    }
+    checkFailed = false
+    return !!next
+  }).catch(() => {
+    if (checking !== request) return false
+    checkFailed = true
+    notice('session-status', '暂时无法确认登录状态，请检查网络后重试。', true)
+    return false
+  }).finally(() => {
+    if (checking === request) checking = null
+  })
+  checking = request
+  return request
+}
+
+function sessionExpired() {
+  checking = null
+  displayUser(null)
+  clearWorkspace()
+  void loadDocument()
+  notice('session-status', '登录已失效或账户已切换，请确认身份后重新上传 PDF。', true)
+  void refreshSession()
+}
+
+async function logout() {
+  if (signingOut || !user) return
+  signingOut = true
+  checking = null
+  displayUser(user)
+  clearWorkspace()
+  void loadDocument()
+  notice('session-status', '正在退出登录…')
+  try {
+    await signOut()
+    displayUser(null)
+    notice('session-status', '已退出登录。')
+    sessionChannel?.postMessage('signed-out')
+  } catch {
+    notice('session-status', '已清空本机工作台，但未能确认退出登录。请重试退出。', true)
+  } finally {
+    signingOut = false
+    displayUser(user)
+  }
+}
+
 function show(id: string | null, revealTree: boolean, revealPage: boolean) {
   view?.select(id, revealPage)
   tree?.show(id, revealTree)
@@ -73,7 +173,7 @@ function actions() {
   byId('stop').hidden = !analysis
 }
 function openKeyDialog() {
-  if (!paper || !documentToken || pendingDocument || analysis || completed >= paper.sentences.length) return
+  if (!user || !paper || !documentToken || pendingDocument || analysis || completed >= paper.sentences.length) return
   secretInput.value = ''
   dialog.showModal()
   secretInput.focus()
@@ -87,6 +187,12 @@ function stopAnalysis() {
 }
 
 async function loadDocument(file?: File) {
+  if (file && signingOut) return
+  if (file && !user) {
+    notice('session-status', '请先登录，再选择或拖入 PDF。当前文件未上传。')
+    byId('login-upload').focus()
+    return
+  }
   pendingDocument?.abort()
   if (pendingArchive) {
     pendingArchive.abort()
@@ -148,14 +254,20 @@ async function loadDocument(file?: File) {
 }
 
 async function saveDocument() {
-  if (!original || !paper || documentToken || pendingArchive) return
+  if (!user || !original || !paper || documentToken || pendingArchive) return
+  const owner = user.id
+  const file = original
   const controller = new AbortController()
   pendingArchive = controller
   actions()
   notice('analysis-status', '正在保存 PDF 原件并查找已有分析结果，可先阅读原文。')
   const sentences = paper.sentences
   try {
-    const saved = await archiveDocument(original, sentences, controller.signal)
+    if (!await refreshSession() || controller.signal.aborted) {
+      if (!controller.signal.aborted) notice('analysis-status', '未能确认登录状态，文件未上传。请重试存档。', true)
+      return
+    }
+    const saved = await archiveDocument(owner, file, sentences, controller.signal)
     if (controller.signal.aborted) return
     graph = saved.graph
     completed = saved.completed
@@ -167,6 +279,7 @@ async function saveDocument() {
     notice('analysis-status', message)
   } catch (error) {
     if (controller.signal.aborted) return
+    if (error instanceof LoginRequiredError) return sessionExpired()
     const reason = error instanceof Error ? error.message : '请检查网络连接。'
     notice('analysis-status', '未能确认存档。' + reason + ' 仍可阅读本地文稿，请重试存档后再分析。', true)
   } finally {
@@ -175,17 +288,19 @@ async function saveDocument() {
 }
 
 async function runAnalysis(key: string) {
-  if (!paper || !documentToken || analysis || pendingDocument || completed >= paper.sentences.length) return
+  if (!user || !paper || !documentToken || analysis || pendingDocument || completed >= paper.sentences.length) return
+  const owner = user.id
   const controller = new AbortController()
   const sentences = paper.sentences
   const token = documentToken
   analysis = controller
   actions()
   try {
+    if (!await refreshSession() || controller.signal.aborted) return
     while (completed < sentences.length) {
       const count = Math.min(BATCH_SIZE, sentences.length - completed)
       notice('analysis-status', '正在分析第 ' + (completed + 1) + '–' + (completed + count) + ' 句，共 ' + sentences.length + ' 句。')
-      const result = await analyzeBatch(sentences, completed, count, token, key, controller.signal)
+      const result = await analyzeBatch(owner, sentences, completed, count, token, key, controller.signal)
       if (controller.signal.aborted) return
       graph.edges.push(...result.edges)
       graph.roots.push(...result.roots)
@@ -196,6 +311,7 @@ async function runAnalysis(key: string) {
     notice('analysis-status', '已保存全部 ' + completed + ' 句的分析结果，点击树节点可定位原文。')
   } catch (error) {
     if (controller.signal.aborted) return
+    if (error instanceof LoginRequiredError) return sessionExpired()
     if (error instanceof DocumentAccessError) {
       documentToken = null
       notice('analysis-status', error.message + ' 点击「重试存档」可重新导入当前 PDF。', true)
@@ -208,6 +324,17 @@ async function runAnalysis(key: string) {
   }
 }
 
+signOutButton.addEventListener('click', () => { void logout() })
+window.addEventListener('focus', () => { void refreshSession() })
+document.addEventListener('visibilitychange', () => { if (!document.hidden) void refreshSession() })
+window.addEventListener('pagehide', () => {
+  checking = null
+  displayUser(null)
+  clearWorkspace()
+})
+window.addEventListener('pageshow', event => { if (event.persisted) location.reload() })
+sessionChannel?.addEventListener('message', () => { checking = null; void refreshSession() })
+window.setInterval(() => { if (user && !document.hidden) void refreshSession() }, 60000)
 byId('upload').addEventListener('click', () => input.click())
 input.addEventListener('change', () => {
   const file = input.files?.[0]
@@ -248,4 +375,5 @@ for (const pane of ['paper', 'map']) {
     else tree?.show(selected, true)
   })
 }
+void refreshSession()
 void loadDocument()

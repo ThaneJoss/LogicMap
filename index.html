@@ -12,7 +12,17 @@
     <a class="skip" href="#main">跳到工作台</a>
     <header class="mast"><div class="shell bar">
       <div class="brand"><img src="/src/ui/logo.svg" alt="" width="35" height="35"><span>LogicMap</span></div>
-      <a class="directory" href="https://thanejoss.com/">应用目录 <span aria-hidden="true">↗</span></a>
+      <nav class="navigation" aria-label="应用与账户">
+        <a class="directory" href="https://thanejoss.com/" aria-label="应用目录" title="应用目录">
+          <svg aria-hidden="true" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" viewBox="0 0 20 20">
+            <rect x="2" y="2" width="6" height="6" rx="1.5"/><rect x="12" y="2" width="6" height="6" rx="1.5"/>
+            <rect x="2" y="12" width="6" height="6" rx="1.5"/><rect x="12" y="12" width="6" height="6" rx="1.5"/>
+          </svg><span>应用目录</span>
+        </a>
+        <a id="login" href="/api/auth/login">登录</a>
+        <a id="account" href="https://account.thanejoss.com/login" target="_blank" rel="noopener noreferrer" hidden><bdi id="user-name"></bdi>账户中心</a>
+        <button type="button" id="sign-out" hidden>退出</button>
+      </nav>
     </div></header>
     <main id="main" class="shell">
       <section class="intro" aria-labelledby="title">
@@ -22,10 +32,12 @@
         <div class="drop" id="drop">
           <p id="archive-info"><strong>导入即自动上传并存档。</strong> <a href="https://github.com/ThaneJoss/LogicMap#文件日志与分析结果" target="_blank" rel="noopener noreferrer">查看存档说明</a></p>
           <div class="drop-text">拖入带文字层的 PDF，最大 50 MiB</div>
-          <button id="upload" class="primary" type="button" aria-describedby="archive-info"><span aria-hidden="true">↑</span> 上传 PDF</button>
-          <input type="file" id="file" accept=".pdf,application/pdf" aria-describedby="archive-info" hidden>
+          <a id="login-upload" class="primary" href="/api/auth/login" aria-describedby="archive-info">登录后上传 PDF</a>
+          <button id="upload" class="primary" type="button" aria-describedby="archive-info" hidden><span aria-hidden="true">↑</span> 上传 PDF</button>
+          <input type="file" id="file" accept=".pdf,application/pdf" aria-describedby="archive-info" disabled hidden>
         </div>
       </section>
+      <div id="session-status" role="status" hidden></div>
       <div id="upload-status" role="status" hidden></div>
       <section class="desk" aria-labelledby="doc-title">
         <div class="deskbar"><div class="doc-label"><span class="file-mark" aria-hidden="true"></span><h2 id="doc-title">交互示例</h2><span id="doc-meta"></span></div>

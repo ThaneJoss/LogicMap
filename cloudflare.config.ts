@@ -7,6 +7,7 @@ export default defineConfig(({ mode }) => ({
     compatibilityDate: '2026-12-01',
     env: {
       ASSETS: bindings.assets(),
+      LOGIN: bindings.worker({ worker: 'login' }),
       // cf d1 migrations apply --local needs a stable local database UUID.
       DB: bindings.d1(mode === 'development'
         ? { id: '00000000-0000-4000-8000-000000000001' }

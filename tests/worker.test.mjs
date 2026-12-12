@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import worker from '../src/worker.ts';
+import { LOGIN, origin, session } from './identity-fixture.mjs';
 
-const origin = 'https://logicmap.invalid';
-const env = { ASSETS: { fetch: async () => new Response('static content') } };
+const env = { LOGIN, ASSETS: { fetch: async () => new Response('static content') } };
 const sentence = { id: 's1', text: 'An opening claim.', page: 1 };
 
 function analyze(body, headers = {}) {
   return worker.fetch(new Request(origin + '/api/analyze', {
     method: 'POST',
-    headers: { Origin: origin, 'Content-Type': 'application/json', Authorization: 'Bearer fixture', ...headers },
+    headers: { Origin: origin, Cookie: session('A'), 'Content-Type': 'application/json', Authorization: 'Bearer fixture', ...headers },
     body: typeof body === 'string' ? body : JSON.stringify(body)
   }), env);
 }
