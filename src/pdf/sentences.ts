@@ -1,8 +1,11 @@
+import { proseParagraphs } from './paragraphs.ts'
+
 export interface PaperSentence {
   id: string
   text: string
   page: number
   section?: string
+  block?: 'paragraph' | 'item'
 }
 
 export interface PageFragment {
@@ -10,54 +13,13 @@ export interface PageFragment {
   text: string
 }
 
-interface Paragraph {
-  parts: { page: number; text: string }[]
-  section?: string
-}
-
-// PDF2MD separates pages, paragraphs, and headings. Keep the source page for
-// each part even when an English or Chinese sentence crosses a page break.
+// Keep each column and page fragment separate for matching against PDF.js runs,
+// even when they contribute to the same sentence.
 export function segmentMarkdown(markdown: string) {
-  const paragraphs: Paragraph[] = []
   const fragments = new Map<number, PageFragment[]>()
   const sentences: PaperSentence[] = []
-  const pages = markdown.split(/<!--\s*PAGE_BREAK\s*-->/i)
-  let section: string | undefined
-  for (const [index, page] of pages.entries()) {
-    let firstBlock = true
-    for (const block of page.split(/\n\s*\n/u)) {
-      const raw = block.trim()
-      if (!raw || /^[-*_\s]{3,}$/u.test(raw) || /^\d{1,4}$/u.test(raw)) continue
-      const text = raw
-        .replace(/!\[[^\]]*\]\([^)]*\)/gu, '')
-        .replace(/\[([^\]]+)\]\([^)]*\)/gu, '$1')
-        .replace(/^\s*(?:#{1,6}\s+|[-*+]\s+|>\s*)/gmu, '')
-        .replace(/\*\*|__|(?<!\w)[*_](?=\S)|(?<=\S)[*_](?!\w)|`/gu, '')
-        .replace(/(\p{L})-\s*\n\s*(?=\p{Ll})/gu, '$1')
-        .replace(/\s+/gu, ' ')
-        .trim()
-      if (!text) continue
-      if ((/^#{1,6}\s/u.test(raw) || /^\*\*[^*]+\*\*$/u.test(raw)) &&
-          !/[。！？.!?][”’"')\]]*$/u.test(text)) {
-        section = text
-        firstBlock = false
-        continue
-      }
-      const previous = paragraphs.at(-1)
-      const lastPart = previous?.parts.at(-1)
-      if (firstBlock && lastPart?.page === index && previous && previous.section === section &&
-          !/[。！？.!?:：][”’"')\]]*$/u.test(lastPart.text) &&
-          /^[\p{Ll}\p{Script=Han}]/u.test(text)) {
-        previous.parts.push({ page: index + 1, text })
-      } else {
-        paragraphs.push({ parts: [{ page: index + 1, text }], section })
-      }
-      firstBlock = false
-    }
-  }
-
   const segmenter = new Intl.Segmenter(undefined, { granularity: 'sentence' })
-  for (const paragraph of paragraphs) {
+  for (const paragraph of proseParagraphs(markdown)) {
     let full = ''
     const spans: { page: number; start: number; end: number }[] = []
     for (const part of paragraph.parts) {
@@ -76,11 +38,14 @@ export function segmentMarkdown(markdown: string) {
       const end = segment.index + segment.segment.length
       const text = full.slice(start, end).trim()
       // Intl occasionally splits figure references and author abbreviations.
-      if (end < full.length && /\b(?:Fig|Figs|Eq|Eqs|Sec|Ref|Refs|Dr|Prof|et al|e\.g|i\.e)\.$/iu.test(text)) continue
+      if (end < full.length && /\b(?:Fig|Figs|Eq|Eqs|Sec|Ref|Refs|Dr|Prof|e\.g|i\.e)\.$/iu.test(text)) continue
+      if (/\bet al\.$/iu.test(text) && /^[\d(]/u.test(full.slice(end))) continue
       if (text) {
         const id = 's' + (sentences.length + 1)
         const parts = spans.filter(span => span.end > start && span.start < end)
-        sentences.push({ id, text, page: parts[0].page, section: paragraph.section })
+        const sentence: PaperSentence = { id, text, page: parts[0].page, section: paragraph.section }
+        if (start === 0) sentence.block = paragraph.block
+        sentences.push(sentence)
         for (const span of parts) {
           let list = fragments.get(span.page)
           if (!list) fragments.set(span.page, list = [])
