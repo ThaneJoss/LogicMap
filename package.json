@@ -11,14 +11,16 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test",
     "build": "node scripts/prepare-pdf-assets.mjs && cf build",
-    "dev": "node scripts/prepare-pdf-assets.mjs && cf dev",
+    "dev": "node scripts/prepare-pdf-assets.mjs && cf d1 migrations apply 00000000-0000-4000-8000-000000000001 --local --mode development && cf dev",
     "deploy:built": "cf deploy --prebuilt",
     "deploy": "npm run build && npm run deploy:built"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "2.0.3",
+    "@cloudflare/workers-types": "5.20261208.1",
     "@types/node": "24.19.5",
     "cf": "1.1.0",
+    "miniflare": "5.20261208.1",
     "oxlint": "1.97.0",
     "typescript": "7.0.2",
     "vite": "8.4.2"

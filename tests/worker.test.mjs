@@ -9,7 +9,7 @@ const sentence = { id: 's1', text: 'An opening claim.', page: 1 };
 function analyze(body, headers = {}) {
   return worker.fetch(new Request(origin + '/api/analyze', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer fixture', ...headers },
+    headers: { Origin: origin, 'Content-Type': 'application/json', Authorization: 'Bearer fixture', ...headers },
     body: typeof body === 'string' ? body : JSON.stringify(body)
   }), env);
 }

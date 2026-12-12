@@ -19,17 +19,22 @@
         <div><h1 id="title">论文<span>逻辑</span>工作台</h1>
           <p>逐句对照原文与论证树，追踪观点的来处，找到尚未接入主线的分支。</p>
         </div>
-        <div class="drop" id="drop"><div class="drop-text">
-          <strong>拖入 PDF 文档</strong>
-          <span>或从设备选择论文</span>
-        </div><button id="upload" class="primary" type="button"><span aria-hidden="true">↑</span> 上传 PDF</button>
-          <input type="file" id="file" accept=".pdf,application/pdf" hidden>
+        <div class="drop" id="drop">
+          <p id="archive-info"><strong>导入即自动上传 PDF。</strong>本站保留原件、操作日志和句间关系，直至管理员删除。任何人导入同一文件时，都能自动加载已有分析结果。</p>
+          <div class="drop-text">拖入带文字层的 PDF，最大 50 MiB</div>
+          <button id="upload" class="primary" type="button" aria-describedby="archive-info"><span aria-hidden="true">↑</span> 上传 PDF</button>
+          <input type="file" id="file" accept=".pdf,application/pdf" aria-describedby="archive-info" hidden>
         </div>
       </section>
       <div id="upload-status" role="status" hidden></div>
       <section class="desk" aria-labelledby="doc-title">
         <div class="deskbar"><div class="doc-label"><span class="file-mark" aria-hidden="true"></span><h2 id="doc-title">交互示例</h2><span id="doc-meta"></span></div>
-          <div class="desk-actions"><button type="button" id="demo" class="plain" hidden>返回示例</button><button type="button" id="analyze" class="primary small" hidden>分析句间关系</button><button type="button" id="stop" class="plain" hidden>停止分析</button></div>
+          <div class="desk-actions">
+            <button type="button" id="demo" class="plain" hidden>返回示例</button>
+            <button type="button" id="retry-archive" class="primary" hidden>重试存档</button>
+            <button type="button" id="analyze" class="primary" hidden>分析句间关系</button>
+            <button type="button" id="stop" class="plain" hidden>停止分析</button>
+          </div>
         </div>
         <div id="analysis-status" role="status" hidden></div>
         <div class="mobile-switch" aria-label="切换阅读面板">
@@ -59,10 +64,10 @@
     <dialog id="key-dialog" aria-labelledby="key-title" aria-describedby="key-info">
       <form id="key-form">
         <h2 id="key-title">分析句间关系</h2>
-        <p id="key-info">清洗后的论文句子将由本站转发至 OpenAI Decisions API。分析计入你的 OpenAI 项目用量。</p>
+        <p id="key-info">每批分析都会将整篇论文清洗后的全部句子发给本站。本站将候选句及上下文转发至 OpenAI Decisions API，并保存生成的句间关系。</p>
         <label for="key">OpenAI API 密钥</label>
         <input id="key" type="password" required autocomplete="off" spellcheck="false" placeholder="输入本次分析使用的密钥">
-        <p>密钥仅用于本次请求，不保存到浏览器或服务器。</p>
+        <p>本站仅在本次分析中使用密钥，不保存密钥。分析费用计入你的 OpenAI 项目。</p>
         <div class="dialog-actions"><button type="button" id="cancel-key" class="plain">取消</button><button class="primary" type="submit">开始分析</button></div>
       </form>
     </dialog>

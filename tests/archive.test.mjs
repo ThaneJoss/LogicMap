@@ -1,0 +1,172 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { Miniflare } from 'miniflare';
+import config from '../cloudflare.config.ts';
+import { fingerprint } from '../src/archive/shared.ts';
+import worker from '../src/worker.ts';
+
+const origin = 'https://logicmap.invalid';
+const pdf = readFileSync(new URL('../src/ui/example.pdf', import.meta.url));
+const migration = readFileSync(new URL('../migrations/0001_archive.sql', import.meta.url), 'utf8');
+const hash = data => createHash('sha256').update(data).digest('hex');
+const sentences = Array.from({ length: 13 }, (_, i) => ({
+  id: 's' + (i + 1), text: 'Private sentence ' + i + '.', page: 1, section: 'Private heading'
+}));
+
+// Call the actual Worker with isolated local Cloudflare bindings. Only inference and rate limiting are stubbed.
+async function setup(t) {
+  const { name, compatibilityDate, env: { DB, PDFS } } = config({ mode: 'test', isPreview: false }).worker;
+  const manifest = { mainModule: 'test.mjs', modules: { 'test.mjs': { type: 'esm', contents: 'export default {}' } } };
+  const mf = new Miniflare({ cf: false, workers: [{ config: { name, compatibilityDate, manifest, env: { DB, PDFS } } }] });
+  t.after(() => mf.dispose());
+  const env = await mf.getBindings();
+  await env.DB.batch(migration.split(';').filter(s => s.trim()).map(s => env.DB.prepare(s)));
+  env.UPLOAD_LIMIT = { limit: async () => ({ success: true }) };
+  const upstream = t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    const answers = JSON.parse(init.body).questions.map(({ name }) => ({
+      name, type: 'choice', confidence: .97,
+      choice: name.startsWith('role_') ? 'dependent' : ['pair_0_1', 'pair_11_12'].includes(name) ? 'example' : 'none'
+    }));
+    return Response.json({ answers });
+  });
+  return { env, upstream };
+}
+
+async function upload(env, { file = pdf, text = sentences, headers = {} } = {}) {
+  return worker.fetch(new Request(origin + '/api/documents', {
+    method: 'POST', body: file,
+    headers: {
+      Origin: origin, 'Content-Type': 'application/pdf', 'Content-Length': String(file.length),
+      'X-Content-SHA256': hash(file), 'X-Sentences-SHA256': await fingerprint(text),
+      'X-Sentence-Count': String(text.length), 'CF-Connecting-IP': '192.0.2.121', 'User-Agent': 'private-browser', ...headers
+    }
+  }), env);
+}
+
+async function open(env, options) {
+  const response = await upload(env, options);
+  assert.equal(response.headers.get('Cache-Control'), 'no-store');
+  const data = await response.json();
+  assert.ok(response.ok, data.error);
+  assert.ok(data.token);
+  return data;
+}
+
+function analyze(env, token, start = 0, text = sentences) {
+  return worker.fetch(new Request(origin + '/api/analyze', {
+    method: 'POST',
+    headers: { Origin: origin, 'Content-Type': 'application/json', Authorization: 'Bearer test-secret', 'X-Document-Token': token },
+    body: JSON.stringify({ sentences: text, start, count: Math.min(12, text.length - start) })
+  }), env);
+}
+
+test('same PDF restores partial and complete graphs without re-billing for cached batches', async t => {
+  const { env, upstream } = await setup(t);
+  const first = await open(env);
+  assert.equal(first.completed, 0);
+  assert.equal((await analyze(env, first.token)).status, 200);
+
+  const partial = await open(env);
+  assert.notEqual(partial.token, first.token);
+  assert.equal(partial.completed, 12);
+  assert.deepEqual(partial.graph.edges.map(e => [e.source, e.target, e.relation]), [['s1', 's2', 'example']]);
+  assert.equal((await analyze(env, partial.token)).status, 200);
+  assert.equal(upstream.mock.callCount(), 1);
+  assert.equal((await analyze(env, partial.token, 12)).status, 200);
+  const full = await open(env);
+  assert.equal(full.completed, 13);
+  assert.deepEqual(full.graph.edges.map(e => [e.source, e.target]), [['s1', 's2'], ['s12', 's13']]);
+  assert.deepEqual(full.graph.roots, ['s1', ...sentences.slice(2, 12).map(s => s.id)]);
+  assert.deepEqual(full.graph.orphans, full.graph.roots);
+  assert.equal(upstream.mock.callCount(), 2);
+
+  const key = hash(pdf) + '.pdf';
+  assert.deepEqual((await env.PDFS.list()).objects.map(o => o.key), [key]);
+  assert.deepEqual(Buffer.from(await (await env.PDFS.get(key)).arrayBuffer()), pdf);
+  assert.equal(await env.DB.prepare('SELECT COUNT(*) AS n FROM relations').first('n'), 2);
+  const logs = (await env.DB.prepare('SELECT * FROM activity ORDER BY id').all()).results;
+  assert.deepEqual(logs.map(row => row.kind), ['import', 'analyze', 'import', 'restore', 'reuse', 'analyze', 'import', 'restore']);
+  assert.equal(new Set(logs.map(row => row.visit_id)).size, 3);
+  const stored = JSON.stringify(await Promise.all(['activity', 'visits', 'documents', 'relation_batches'].map(table =>
+    env.DB.prepare('SELECT * FROM ' + table).all())));
+  for (const value of [first.token, partial.token, full.token, 'test-secret', 'Private sentence', 'Private heading', '192.0.2.121', 'private-browser']) {
+    assert.ok(!stored.includes(value));
+  }
+});
+
+test('cache is scoped to the PDF bytes, sentence fingerprint and analysis version', async t => {
+  const { env, upstream } = await setup(t);
+  const { token } = await open(env);
+  assert.equal((await analyze(env, token)).status, 200);
+  const changed = [...sentences.slice(0, -1), { ...sentences.at(-1), text: 'Different text.' }];
+  assert.equal((await open(env, { text: changed })).completed, 0);
+  assert.equal((await open(env, { file: Buffer.concat([pdf, Buffer.from('\n')]) })).completed, 0);
+  assert.equal((await analyze(env, token, 0, changed)).status, 409);
+  await env.DB.prepare("UPDATE relation_batches SET version = 'old'").run();
+  assert.equal((await open(env)).completed, 0);
+  assert.equal(upstream.mock.callCount(), 1);
+});
+
+test('an existing archive requires the original bytes and a live import token', async t => {
+  const { env, upstream } = await setup(t);
+  const { token } = await open(env);
+  const different = Buffer.from(pdf);
+  different[50] ^= 1;
+  assert.equal((await upload(env, { file: different, headers: { 'X-Content-SHA256': hash(pdf) } })).status, 400);
+  const forbidden = await analyze(env, hash(pdf));
+  assert.equal(forbidden.status, 403);
+  assert.equal((await forbidden.json()).code, 'document_access');
+  await env.DB.prepare('UPDATE visits SET created_at = unixepoch() - 86401').run();
+  assert.equal((await analyze(env, token)).status, 403);
+  const fresh = await open(env);
+  await env.DB.prepare('UPDATE documents SET deleting = 1').run();
+  assert.equal((await analyze(env, fresh.token)).status, 403);
+  assert.equal((await upload(env)).status, 409);
+  assert.equal(upstream.mock.callCount(), 0);
+});
+
+test('a failed analysis leaves no cache entry and can be retried', async t => {
+  const { env, upstream } = await setup(t);
+  upstream.mock.mockImplementationOnce(async () => new Response('private upstream error', { status: 500 }));
+  const { token } = await open(env);
+  assert.equal((await analyze(env, token)).status, 502);
+  assert.equal((await open(env)).completed, 0);
+  const error = await env.DB.prepare("SELECT * FROM activity WHERE kind = 'error'").first();
+  assert.equal(error.status, 502);
+  assert.doesNotMatch(JSON.stringify(error), /private upstream error/);
+  assert.equal((await analyze(env, token)).status, 200);
+  assert.equal((await open(env)).completed, 12);
+});
+
+test('invalid uploads and throttled requests leave storage empty', async t => {
+  const { env } = await setup(t);
+  for (const headers of [
+    { Origin: 'https://other.invalid' }, { 'X-Content-SHA256': '0'.repeat(64) },
+    { 'X-Sentences-SHA256': 'invalid' }, { 'X-Sentence-Count': '0' },
+    { 'Content-Length': String(50 * 1024 * 1024 + 1) }, { 'Content-Type': 'text/plain' }
+  ]) {
+    const result = await upload(env, { headers });
+    assert.ok(result.status >= 400 && result.status < 500, JSON.stringify(headers));
+  }
+  assert.equal((await upload(env, { file: Buffer.from('not a PDF') })).ok, false);
+  env.UPLOAD_LIMIT.limit = async () => ({ success: false });
+  assert.equal((await upload(env)).status, 429);
+  assert.equal((await env.PDFS.list()).objects.length, 0);
+  assert.equal(await env.DB.prepare('SELECT COUNT(*) AS n FROM documents').first('n'), 0);
+});
+
+test('a failed R2 write records no completed import and releases the lease for retry', async t => {
+  const { env } = await setup(t);
+  const unavailable = { head: async () => null, put: async () => { throw new Error('R2 detail'); } };
+  const response = await upload({ ...env, PDFS: unavailable });
+  assert.equal(response.status, 502);
+  assert.doesNotMatch(await response.text(), /R2 detail/);
+  assert.equal(await env.DB.prepare('SELECT writing_until FROM documents').first('writing_until'), 0);
+  assert.equal(await env.DB.prepare('SELECT COUNT(*) AS n FROM visits').first('n'), 0);
+  assert.equal(await env.DB.prepare('SELECT COUNT(*) AS n FROM activity').first('n'), 0);
+  await open(env);
+  assert.equal((await env.PDFS.list()).objects.length, 1);
+  assert.equal(await env.DB.prepare('SELECT COUNT(*) AS n FROM visits').first('n'), 1);
+});

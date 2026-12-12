@@ -1,3 +1,4 @@
+import { BATCH_SIZE } from '../archive/shared.ts';
 import { RELATIONS, TAXONOMY_VERSION } from './relations.ts';
 import type { RelationId } from './relations.ts';
 
@@ -67,7 +68,6 @@ const ROLE_CHOICES = [
 function evidenceId(index: number) {
   return 'S' + (index + 1);
 }
-const BATCH_SIZE = 12;
 const MIN_EDGE_CONFIDENCE = 0.55;
 const MIN_CROSSLINK_CONFIDENCE = 0.75;
 

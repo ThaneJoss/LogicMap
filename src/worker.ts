@@ -1,6 +1,10 @@
-import { analyzeSentences, DecisionsError } from './analysis/index.ts';
+import { DecisionsError } from './analysis/index.ts';
+import { analyzeDocument, importDocument } from './archive/index.ts';
+import type { ArchiveBindings } from './archive/index.ts';
+import { BATCH_SIZE } from './archive/shared.ts';
+import { RequestError } from './request.ts';
 
-interface Bindings {
+interface Bindings extends ArchiveBindings {
   ASSETS: { fetch(request: Request): Promise<Response> };
 }
 
@@ -9,15 +13,6 @@ interface Sentence {
   text: string;
   page: number;
   section?: string;
-}
-
-class RequestError extends Error {
-  readonly status: number;
-
-  constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
-  }
 }
 
 const maxBytes = 2 * 1024 * 1024;
@@ -73,7 +68,7 @@ function parseAnalysis(value: unknown) {
   }
   const { start, count } = value;
   if (typeof start !== 'number' || !Number.isInteger(start) || start < 0 || start >= value.sentences.length ||
-      typeof count !== 'number' || !Number.isInteger(count) || count < 1 || count > 12) {
+      typeof count !== 'number' || !Number.isInteger(count) || count < 1 || count > BATCH_SIZE) {
     throw new RequestError(400, '分析范围无效，每批最多 12 句。');
   }
   const ids = new Set<string>();
@@ -95,28 +90,27 @@ export default {
   async fetch(request: Request, env: Bindings): Promise<Response> {
     const url = new URL(request.url);
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
-    if (url.pathname !== '/api/analyze') return json({ error: '接口不存在。' }, 404);
+    if (url.pathname !== '/api/analyze' && url.pathname !== '/api/documents') return json({ error: '接口不存在。' }, 404);
     if (request.method !== 'POST') {
       const response = json({ error: '请使用 POST。' }, 405);
       response.headers.set('Allow', 'POST');
       return response;
     }
     const origin = request.headers.get('Origin');
-    if (origin && origin !== url.origin) return json({ error: '仅接受同源请求。' }, 403);
-    const auth = /^Bearer (\S{1,512})$/i.exec(request.headers.get('Authorization') ?? '');
-    if (!auth) return json({ error: '需要本次分析使用的 OpenAI API 密钥。' }, 401);
-    if (request.headers.get('Content-Type')?.split(';')[0]?.trim() !== 'application/json') {
-      return json({ error: '请以 JSON 格式提交清洗后的句子。' }, 415);
-    }
+    if (origin !== url.origin) return json({ error: '仅接受同源请求。' }, 403);
     try {
-      const { sentences, start, count } = parseAnalysis(await readPayload(request));
-      const result = await analyzeSentences(sentences, { OPENAI_API_KEY: auth[1] }, { start, count, signal: request.signal });
-      return json(result);
-    } catch (error) {
-      if (error instanceof RequestError || error instanceof DecisionsError) {
-        return json({ error: error.message }, error.status);
+      if (url.pathname === '/api/documents') return json(await importDocument(request, env));
+      const auth = /^Bearer (\S{1,512})$/i.exec(request.headers.get('Authorization') ?? '');
+      if (!auth) return json({ error: '需要本次分析使用的 OpenAI API 密钥。' }, 401);
+      if (request.headers.get('Content-Type')?.split(';')[0]?.trim() !== 'application/json') {
+        return json({ error: '请以 JSON 格式提交清洗后的句子。' }, 415);
       }
-      return json({ error: '分析服务暂时不可用，请稍后重试。' }, 502);
+      const payload = parseAnalysis(await readPayload(request));
+      return json(await analyzeDocument(request, env.DB, auth[1], payload));
+    } catch (error) {
+      if (error instanceof RequestError) return json({ error: error.message, code: error.code }, error.status);
+      if (error instanceof DecisionsError) return json({ error: error.message }, error.status);
+      return json({ error: '存档或分析服务暂时不可用，请稍后重试。' }, 502);
     }
   }
 };
