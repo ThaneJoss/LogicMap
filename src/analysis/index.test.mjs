@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { analyzeSentences, DecisionsError } from './index.ts';
 
-const key = { OPENAI_API_KEY: 'fixture' };
 const sentences = [
   ['s0', 'We measure inference latency.'],
   ['s1', 'The modified pipeline shortens inference latency.'],
@@ -27,20 +26,20 @@ function answered(questions) {
   }).reverse();
 }
 
-test('named Decisions results produce a forest and preserve a detached but internally related branch', async t => {
+test('named Decisions results produce a forest and preserve a detached but internally related branch', async () => {
   const requests = [];
-  t.mock.method(globalThis, 'fetch', async (url, init) => {
-    assert.equal(url, 'https://api.openai.com/v1/decisions');
-    assert.equal(init.headers.Authorization, 'Bearer fixture');
-    const body = JSON.parse(init.body);
+  const decide = async (payload, signal) => {
+    assert.ok(signal instanceof AbortSignal);
+    const body = JSON.parse(payload);
+    assert.deepEqual(Object.keys(body).sort(), ['input', 'model', 'questions']);
     assert.equal(body.model, 'gpt-6-luna');
     assert.equal(body.input[0].role, 'developer');
     assert.ok(body.questions.every(question => question.type === 'choice'));
     requests.push(body);
     return Response.json({answers: answered(body.questions)});
-  });
-  const first = await analyzeSentences(sentences, key, {start: 0, count: 2});
-  const next = await analyzeSentences(sentences, key, {start: 2, count: 3});
+  };
+  const first = await analyzeSentences(sentences, decide, {start: 0, count: 2});
+  const next = await analyzeSentences(sentences, decide, {start: 2, count: 3});
   assert.deepEqual([...first.roots, ...next.roots], ['s0', 's3']);
   assert.deepEqual([...first.orphans, ...next.orphans], ['s3']);
   assert.deepEqual(next.edges.map(({source, target, primary}) => [source, target, primary]), [
@@ -55,45 +54,71 @@ test('named Decisions results produce a forest and preserve a detached but inter
   assert.ok(pair.choices.every(choice => choice.description.length > 0));
 });
 
-test('rejects missing, duplicated, invalid and refused answers without returning a partial graph', async t => {
-  let answers;
-  t.mock.method(globalThis, 'fetch', async () => Response.json({answers}));
+test('rejects missing, duplicated, invalid and refused answers without returning a partial graph', async () => {
   const ok = {name: 'role_0', type: 'choice', choice: 'anchor', confidence: .9};
   for (const [invalid, status] of [
     [[], 502], [[ok, ok], 502], [[{...ok, confidence: 12}], 502],
     [[{...ok, choice: 'made-up'}], 502], [[{...ok, type: 'refusal'}], 422],
   ]) {
-    answers = invalid;
-    await assert.rejects(analyzeSentences(sentences.slice(0, 1), key), {name: 'DecisionsError', status});
+    const decide = async () => Response.json({answers: invalid});
+    await assert.rejects(analyzeSentences(sentences.slice(0, 1), decide), {name: 'DecisionsError', status});
   }
 });
 
-test('retrieves distant Chinese context across batches and keeps low-confidence links unassigned', async t => {
+test('retrieves distant Chinese context across batches and keeps low-confidence links unassigned', async () => {
   const long = Array.from({length: 21}, (_, i) => ({id: 's' + i, text: '普通的过渡文字。'}));
   long[5].text = '冗余向量量化可降低索引开销。';
   long[20].text = '冗余向量量化在此指对相同编码进行去重。';
-  t.mock.method(globalThis, 'fetch', async (_url, init) => {
-    const body = JSON.parse(init.body);
+  const decide = async payload => {
+    const body = JSON.parse(payload);
     assert.ok(body.questions.some(question => question.name === 'pair_5_20'));
     const answers = answered(body.questions);
     const match = answers.find(answer => answer.name === 'pair_5_20');
     Object.assign(match, {choice: 'definition', confidence: .35});
     return Response.json({answers});
-  });
-  const result = await analyzeSentences(long, key, {start: 20, count: 1});
+  };
+  const result = await analyzeSentences(long, decide, {start: 20, count: 1});
   assert.deepEqual(result.edges, []);
   assert.deepEqual(result.orphans, ['s20']);
 });
 
-test('surfaces sanitized upstream failures', async t => {
-  let status;
-  t.mock.method(globalThis, 'fetch', async () => new Response('private upstream payload', {status}));
-  for (status of [401, 403, 429, 500]) {
-    await assert.rejects(analyzeSentences(sentences, key), error => {
+test('reports safe local messages for account service failures without retrying', async t => {
+  for (const [code, status] of [
+    ['key_missing', 409], ['key_exhausted', 402], ['key_invalid', 422], ['key_blocked', 403],
+    ['key_busy', 409], ['rate_limited', 429], ['login_required', 401], ['upstream_error', 502]
+  ]) {
+    const decide = t.mock.fn(async () => Response.json({code, error: 'private upstream payload'}, {status: 400}));
+    await assert.rejects(analyzeSentences(sentences, decide), error => {
       assert.ok(error instanceof DecisionsError);
-      assert.equal(error.status, status === 500 ? 502 : status);
-      assert.ok(!error.message.includes('private upstream'));
+      assert.equal(error.status, status);
+      assert.equal(error.code, code);
+      assert.doesNotMatch(error.message, /private upstream/);
+      assert.match(error.message, /[\p{Script=Han}]/u);
+      return true;
+    });
+    assert.equal(decide.mock.callCount(), 1);
+  }
+});
+
+test('timeouts, transport errors and unknown proxy messages cannot expose details', async () => {
+  for (const [decide, status] of [
+    [async () => new Response('private upstream payload', {status: 504}), 504],
+    [async () => Response.json({code: 'upstream_error'}, {status: 504}), 504],
+    [async () => { throw new Error('private error'); }, 502],
+    [async () => Response.json({code: 'private code', error: 'private message'}, {status: 500}), 502],
+    [async () => new Response('private bad JSON'), 502]
+  ]) {
+    await assert.rejects(analyzeSentences(sentences, decide), error => {
+      assert.equal(error.status, status);
+      assert.equal(error.code, 'upstream_error');
+      assert.doesNotMatch(error.message, /private/);
       return true;
     });
   }
+});
+
+test('an already cancelled analysis never reaches the account service', async t => {
+  const decide = t.mock.fn();
+  await assert.rejects(analyzeSentences(sentences, decide, { signal: AbortSignal.abort() }), {name: 'AbortError'});
+  assert.equal(decide.mock.callCount(), 0);
 });

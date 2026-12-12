@@ -44,10 +44,11 @@
           <div class="desk-actions">
             <button type="button" id="demo" class="plain" hidden>返回示例</button>
             <button type="button" id="retry-archive" class="primary" hidden>重试存档</button>
-            <button type="button" id="analyze" class="primary" hidden>分析句间关系</button>
+            <button type="button" id="analyze" class="primary" aria-describedby="analysis-info" hidden>分析句间关系</button>
             <button type="button" id="stop" class="plain" hidden>停止分析</button>
           </div>
         </div>
+        <p id="analysis-info" hidden>分析使用账户中心的默认密钥，费用计入对应项目。每批分析都会将论文中提取的全部句子提交给本站。本站将候选句和上下文发送给 OpenAI 并保存分析结果。</p>
         <div id="analysis-status" role="status" hidden></div>
         <div class="mobile-switch" aria-label="切换阅读面板">
           <button type="button" id="tab-paper" aria-pressed="true">文稿原文</button>
@@ -73,16 +74,6 @@
         </div>
       </section>
     </main>
-    <dialog id="key-dialog" aria-labelledby="key-title" aria-describedby="key-info">
-      <form id="key-form">
-        <h2 id="key-title">分析句间关系</h2>
-        <p id="key-info">每批分析都会将整篇论文清洗后的全部句子发给本站。本站将候选句及上下文转发至 OpenAI Decisions API，并保存生成的句间关系。</p>
-        <label for="key">OpenAI API 密钥</label>
-        <input id="key" type="password" required autocomplete="off" spellcheck="false" placeholder="输入本次分析使用的密钥">
-        <p>本站仅在本次分析中使用密钥，不保存密钥。分析费用计入你的 OpenAI 项目。</p>
-        <div class="dialog-actions"><button type="button" id="cancel-key" class="plain">取消</button><button class="primary" type="submit">开始分析</button></div>
-      </form>
-    </dialog>
     <noscript>请启用 JavaScript 来读取 PDF 和浏览句间关系。</noscript>
     <script type="module" data-cfasync="false" src="/src/ui/main.ts"></script>
   </body>
