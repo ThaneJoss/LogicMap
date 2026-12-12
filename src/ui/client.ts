@@ -3,6 +3,7 @@ import { BATCH_SIZE, fingerprint, sha256 } from '../archive/shared'
 import type { Edge, Graph, Sentence } from './model'
 
 export class DocumentAccessError extends Error {}
+export class FileUnavailableError extends Error {}
 export class LoginRequiredError extends Error {}
 export class AccountKeyError extends Error {}
 
@@ -77,46 +78,86 @@ function parseGraph(data: unknown, sentences: readonly Sentence[], start: number
   return { edges: data.edges, roots: data.roots, orphans: data.orphans }
 }
 
-async function post(path: string, userId: string, headers: Record<string, string>, body: BodyInit, signal: AbortSignal) {
+async function post(path: string, userId: string, headers: Record<string, string>, body: BodyInit | null, signal: AbortSignal) {
   const response = await fetch(path, {
     ...sameOrigin, method: 'POST', headers: { ...headers, 'X-LogicMap-User': userId }, body, signal
   })
-  const data: unknown = await response.json().catch(() => null)
   if (!response.ok) {
+    const data: unknown = await response.json().catch(() => null)
     const message = isRecord(data) && typeof data.error === 'string' && data.error.trim()
       ? data.error : '服务返回 ' + response.status + '，请稍后重试。'
     const code = isRecord(data) ? data.code : null
     if (response.status === 401 && code === 'login_required') throw new LoginRequiredError(message)
+    if (code === 'file_unavailable') throw new FileUnavailableError(message)
     if (code === 'document_access') throw new DocumentAccessError(message)
     if (code === 'key_missing' || code === 'key_exhausted' || code === 'key_invalid' || code === 'key_blocked') {
       throw new AccountKeyError(message)
     }
     throw new Error(message)
   }
-  return data
+  return response
 }
 
-export async function archiveDocument(userId: string, file: File, sentences: readonly Sentence[], signal: AbortSignal) {
-  const digest = await sha256(await file.arrayBuffer())
+export interface LibraryFile {
+  hash: string
+  name: string
+  bytes: number
+  uploadedAt: number
+}
+
+function isLibraryFile(value: unknown): value is LibraryFile {
+  return isRecord(value) && typeof value.name === 'string' && !!value.name &&
+    typeof value.hash === 'string' && /^[a-f0-9]{64}$/.test(value.hash) &&
+    typeof value.bytes === 'number' && Number.isSafeInteger(value.bytes) && value.bytes > 0 &&
+    typeof value.uploadedAt === 'number' && Number.isSafeInteger(value.uploadedAt)
+}
+
+export async function listDocuments(userId: string, offset: number, signal: AbortSignal) {
+  const response = await post('/api/documents/list', userId, { 'X-File-Offset': String(offset) },
+    null, AbortSignal.any([signal, AbortSignal.timeout(10000)]))
+  const data: unknown = await response.json()
+  if (!isRecord(data) || !Array.isArray(data.files) || !data.files.every(isLibraryFile) ||
+      typeof data.hasMore !== 'boolean') throw new Error('文件列表格式错误。')
+  return { files: data.files, hasMore: data.hasMore }
+}
+
+export async function loadArchivedPdf(userId: string, file: LibraryFile, signal: AbortSignal) {
+  const response = await post('/api/documents/file', userId, { 'X-Content-SHA256': file.hash },
+    null, AbortSignal.any([signal, AbortSignal.timeout(120000)]))
+  const pdf = await response.arrayBuffer()
+  if (pdf.byteLength !== file.bytes || await sha256(pdf) !== file.hash) {
+    throw new Error('文件校验失败，请重新打开。')
+  }
   signal.throwIfAborted()
-  const data = await post('/api/documents', userId, {
-    'Content-Type': 'application/pdf',
+  return new File([pdf], file.name, { type: 'application/pdf' })
+}
+
+export async function archiveDocument(userId: string, file: File, sentences: readonly Sentence[], signal: AbortSignal, savedHash: string | null) {
+  const digest = savedHash ?? await sha256(await file.arrayBuffer())
+  signal.throwIfAborted()
+  const headers = {
     'X-Content-SHA256': digest,
     'X-Sentences-SHA256': await fingerprint(sentences),
     'X-Sentence-Count': String(sentences.length)
-  }, file, signal)
+  }
+  const response = savedHash
+    ? await post('/api/documents/reopen', userId, headers, null, signal)
+    : await post('/api/documents', userId, {
+      ...headers, 'Content-Type': 'application/pdf', 'X-File-Name': encodeURIComponent(file.name)
+    }, file, signal)
+  const data: unknown = await response.json()
   if (!isRecord(data) || typeof data.token !== 'string' || !data.token.trim() ||
       typeof data.completed !== 'number' || !Number.isInteger(data.completed) || data.completed < 0 ||
       data.completed > sentences.length || (data.completed < sentences.length && data.completed % BATCH_SIZE !== 0)) {
     throw new Error('服务返回的存档进度无效。')
   }
   const graph = parseGraph(data.graph, sentences, 0, data.completed)
-  return { token: data.token, completed: data.completed, graph }
+  return { token: data.token, completed: data.completed, graph, hash: digest }
 }
 
 export async function analyzeBatch(userId: string, sentences: readonly Sentence[], start: number, count: number, token: string, signal: AbortSignal): Promise<Graph> {
-  const data = await post('/api/analyze', userId, {
+  const response = await post('/api/analyze', userId, {
     'Content-Type': 'application/json', 'X-Document-Token': token
   }, JSON.stringify({ sentences, start, count }), signal)
-  return parseGraph(data, sentences, start, start + count)
+  return parseGraph(await response.json(), sentences, start, start + count)
 }
