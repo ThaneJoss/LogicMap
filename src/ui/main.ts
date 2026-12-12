@@ -1,6 +1,7 @@
 import './style.css'
+import { BATCH_SIZE } from '../archive/shared'
 import type { PaperPdf, PdfView } from '../pdf'
-import { analyzeBatch } from './client'
+import { analyzeBatch, archiveDocument, DocumentAccessError } from './client'
 import { annotateExample, exampleFile } from './example'
 import { element, emptyGraph } from './model'
 import type { Graph } from './model'
@@ -17,6 +18,7 @@ const input = byId<HTMLInputElement>('file')
 const dialog = byId<HTMLDialogElement>('key-dialog')
 const secretInput = byId<HTMLInputElement>('key')
 const analyzeButton = byId<HTMLButtonElement>('analyze')
+const retryButton = byId<HTMLButtonElement>('retry-archive')
 const demoButton = byId<HTMLButtonElement>('demo')
 const pager = byId('page-tools')
 let paper: PaperPdf | null = null
@@ -26,8 +28,10 @@ let graph: Graph = emptyGraph()
 let completed = 0
 let selected: string | null = null
 let currentPage = 1
-let isExample = true
+let original: File | null = null
+let documentToken: string | null = null
 let pendingDocument: AbortController | null = null
+let pendingArchive: AbortController | null = null
 let analysis: AbortController | null = null
 
 function notice(id: string, message = '', isError = false) {
@@ -62,45 +66,60 @@ function updatePage(page: number) {
 }
 function actions() {
   const total = paper?.sentences.length ?? 0
-  analyzeButton.hidden = !paper || isExample || !!analysis || !total || completed >= total
+  retryButton.hidden = !original || !!documentToken || !!pendingArchive || !!pendingDocument
+  analyzeButton.hidden = !documentToken || !!analysis || !total || completed >= total
   analyzeButton.disabled = !!pendingDocument
   analyzeButton.textContent = completed ? '继续分析' : '分析句间关系'
   byId('stop').hidden = !analysis
 }
 function openKeyDialog() {
-  if (!paper || isExample || pendingDocument || analysis || completed >= paper.sentences.length) return
+  if (!paper || !documentToken || pendingDocument || analysis || completed >= paper.sentences.length) return
   secretInput.value = ''
   dialog.showModal()
   secretInput.focus()
 }
-function release() {
-  view = null
-  paper?.destroy()
-  paper = null
-  tree = null
+function stopAnalysis() {
+  if (!analysis) return
+  analysis.abort()
+  analysis = null
+  actions()
+  notice('analysis-status', completed ? '已停止分析。已保存前 ' + completed + ' 句的结果，可继续分析。' : '已停止分析。')
 }
+
 async function loadDocument(file?: File) {
   pendingDocument?.abort()
-  analysis?.abort()
-  analysis = null
+  if (pendingArchive) {
+    pendingArchive.abort()
+    pendingArchive = null
+    notice('analysis-status', '存档已中断，暂时只能阅读本地文稿。请重试存档。', true)
+  }
+  stopAnalysis()
   if (dialog.open) dialog.close()
   const loading = new AbortController()
   pendingDocument = loading
-  notice('upload-status', file ? '正在用 pdf2md 清洗文稿并定位句子…' : '正在打开交互示例…')
+  notice('upload-status', file ? '正在本地读取 PDF 并定位句子…' : '正在打开交互示例…')
   actions()
   let nextPaper: PaperPdf | undefined
   try {
     const { openPdf } = await import('../pdf')
     const source = file ?? await exampleFile(loading.signal)
     nextPaper = await openPdf(source, loading.signal)
-    if (loading.signal.aborted) { nextPaper.destroy(); return }
-    release()
-    isExample = !file
+    loading.signal.throwIfAborted()
+    const host = element('div', 'pdf-host')
+    const nextView = await nextPaper.mount(host, {
+      onHover: id => activate(id, true), onSelect: id => select(id, true), onPageChange: updatePage
+    })
+    // Keep the current paper and its token together until the new reader is ready.
+    loading.signal.throwIfAborted()
+    paper?.destroy()
     paper = nextPaper
+    view = nextView
+    original = file ?? null
+    documentToken = null
+    const isExample = !file
     completed = isExample ? paper.sentences.length : 0
     graph = isExample ? annotateExample(paper.sentences) : emptyGraph()
     selected = (isExample ? paper.sentences[1] : paper.sentences[0])?.id ?? null
-    const host = element('div', 'pdf-host')
     reader.replaceChildren(host)
     byId('doc-title').textContent = isExample ? '交互示例' : source.name
     byId('doc-meta').textContent = paper.pageCount + ' 页 · ' + paper.sentences.length + ' 句' + (isExample ? ' · 人工标注' : '')
@@ -112,43 +131,61 @@ async function loadDocument(file?: File) {
     updatePage(1)
     notice('analysis-status')
     refreshTree()
-    const nextView = await paper.mount(host, {
-      onHover: id => activate(id, true), onSelect: id => select(id, true), onPageChange: updatePage
-    })
-    if (loading.signal.aborted) { nextView.destroy(); return }
-    view = nextView
     show(selected, false, false)
     notice('upload-status')
+    if (file) void saveDocument()
   } catch (error) {
+    if (nextPaper !== paper) nextPaper?.destroy()
     if (loading.signal.aborted) return
     notice('upload-status', error instanceof Error ? error.message : '无法打开 PDF。', true)
-    if (paper === nextPaper) {
-      release()
-      reader.replaceChildren()
-      byId('forest').replaceChildren()
-      byId('context-body').replaceChildren()
+    if (!paper) {
       byId('doc-title').textContent = '未打开文稿'
-      byId('doc-meta').textContent = ''
-      byId('map-meta').textContent = ''
       demoButton.hidden = false
-      pager.hidden = true
     }
   } finally {
     if (pendingDocument === loading) { pendingDocument = null; actions() }
   }
 }
 
+async function saveDocument() {
+  if (!original || !paper || documentToken || pendingArchive) return
+  const controller = new AbortController()
+  pendingArchive = controller
+  actions()
+  notice('analysis-status', '正在保存 PDF 原件并查找已有分析结果，可先阅读原文。')
+  const sentences = paper.sentences
+  try {
+    const saved = await archiveDocument(original, sentences, controller.signal)
+    if (controller.signal.aborted) return
+    graph = saved.graph
+    completed = saved.completed
+    refreshTree()
+    documentToken = saved.token
+    let message = 'PDF 原件已保存。'
+    if (completed === sentences.length) message += '已恢复全部 ' + completed + ' 句的分析结果。'
+    else if (completed) message += '已恢复前 ' + completed + ' 句的分析结果，共 ' + sentences.length + ' 句，可继续分析。'
+    notice('analysis-status', message)
+  } catch (error) {
+    if (controller.signal.aborted) return
+    const reason = error instanceof Error ? error.message : '请检查网络连接。'
+    notice('analysis-status', '未能确认存档。' + reason + ' 仍可阅读本地文稿，请重试存档后再分析。', true)
+  } finally {
+    if (pendingArchive === controller) { pendingArchive = null; actions() }
+  }
+}
+
 async function runAnalysis(key: string) {
-  if (!paper || isExample || analysis || pendingDocument || completed >= paper.sentences.length) return
+  if (!paper || !documentToken || analysis || pendingDocument || completed >= paper.sentences.length) return
   const controller = new AbortController()
   const sentences = paper.sentences
+  const token = documentToken
   analysis = controller
   actions()
   try {
     while (completed < sentences.length) {
-      const count = Math.min(12, sentences.length - completed)
+      const count = Math.min(BATCH_SIZE, sentences.length - completed)
       notice('analysis-status', '正在分析第 ' + (completed + 1) + '–' + (completed + count) + ' 句，共 ' + sentences.length + ' 句。')
-      const result = await analyzeBatch(sentences, completed, count, key, controller.signal)
+      const result = await analyzeBatch(sentences, completed, count, token, key, controller.signal)
       if (controller.signal.aborted) return
       graph.edges.push(...result.edges)
       graph.roots.push(...result.roots)
@@ -156,9 +193,13 @@ async function runAnalysis(key: string) {
       completed += count
       refreshTree()
     }
-    notice('analysis-status', '分析完成。已检查 ' + completed + ' 句，点击树节点可定位原文。')
+    notice('analysis-status', '已保存全部 ' + completed + ' 句的分析结果，点击树节点可定位原文。')
   } catch (error) {
-    if (!controller.signal.aborted) {
+    if (controller.signal.aborted) return
+    if (error instanceof DocumentAccessError) {
+      documentToken = null
+      notice('analysis-status', error.message + ' 点击「重试存档」可重新导入当前 PDF。', true)
+    } else {
       const reason = error instanceof Error ? error.message : '服务暂时不可用。'
       notice('analysis-status', reason + ' 已完成 ' + completed + ' / ' + sentences.length + ' 句，可从当前进度重试。', true)
     }
@@ -183,6 +224,7 @@ drop.addEventListener('drop', event => {
   if (file) void loadDocument(file)
 })
 demoButton.addEventListener('click', () => { void loadDocument() })
+retryButton.addEventListener('click', () => { if (!pendingDocument) void saveDocument() })
 analyzeButton.addEventListener('click', openKeyDialog)
 byId('cancel-key').addEventListener('click', () => dialog.close())
 dialog.addEventListener('close', () => { secretInput.value = '' })
@@ -194,12 +236,7 @@ byId('key-form').addEventListener('submit', event => {
   dialog.close()
   void runAnalysis(key)
 })
-byId('stop').addEventListener('click', () => {
-  analysis?.abort()
-  analysis = null
-  actions()
-  notice('analysis-status', '已停止。已完成 ' + completed + ' 句，可继续分析。')
-})
+byId('stop').addEventListener('click', stopAnalysis)
 byId('prev').addEventListener('click', () => view?.goToPage(currentPage - 1))
 byId('next').addEventListener('click', () => view?.goToPage(currentPage + 1))
 byId<HTMLSelectElement>('zoom').addEventListener('change', event => view?.setZoom(Number((event.target as HTMLSelectElement).value)))

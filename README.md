@@ -5,11 +5,18 @@
 ## 使用
 
 1. 打开即显示带人工标注的示例论文，可以直接体验原文与逻辑树的联动。
-2. 选择或拖入不超过 50 MiB 且带文字层的 PDF。浏览器通过 pdf2md 转为 Markdown，并将清洗后的句子对应回原页位置。扫描件需先做 OCR。
-3. 选择「分析句间关系」，输入自己的 OpenAI API 密钥。本站 Worker 将候选句、上下文和判定问题发送给 Decisions API。费用计入该密钥对应的 OpenAI 项目。
+2. 选择或拖入不超过 50 MiB 且带文字层的 PDF。浏览器用 pdf2md 清洗和定位句子，成功读取后自动上传原件。扫描件需先做 OCR。存档失败时仍可阅读，并可点「重试存档」。
+3. 再次导入相同文件会自动加载已有分析。需要新结果时点「分析句间关系」或「继续分析」，输入自己的 OpenAI API 密钥。每批会把整篇清洗后的句子发给本站，Worker 只把候选句、目标句、相关上下文和判定问题发给 Decisions API。新分析的费用计入该密钥对应的 OpenAI 项目。
 4. 悬浮原文句子查看深色高亮，点击固定选择。选中逻辑树节点可返回原文，查看该句承接的前文和后续展开。
 
-PDF、密钥和分析结果只用于当前页面会话。应用没有上传原始 PDF、保存稿件、保存密钥或记录请求正文的业务代码。刷新页面将清除本次工作。
+## 文件、日志与分析结果
+
+**导入后，本站将保留 PDF 原件、操作日志和分析关系，直至管理员手动删除。** 只上传有权存档的文件。内置示例不触发上传。浏览器刷新后回到示例，再次导入文件即可恢复。持有相同 PDF 的其他人也能通过重新上传复用已有关系。
+
+- 私有 R2 存储桶以 `<小写 SHA-256>.pdf` 为对象名。Worker 校验实际上传的文件字节，改名不影响识别。网站没有按哈希公开下载、查询或删除档案的接口。
+- D1 的 `documents` 记录文件摘要和大小，`visits` 记录单次导入。每批关系、根节点和待复核分支写入 `relation_batches`，可通过 `relations` 视图逐条查询。只有文件哈希、分句摘要和分析版本都一致才复用结果。完整命中时无需密钥。中断后从首个缺失批次继续，失败的批次不会写入关系表。多人同时首次分析同一批时可能分别产生费用，系统只保留首个成功写入的结果。修改模型、提示词、组批或选边规则时应同步更新 [分析版本](src/archive/index.ts)。
+- `activity` 按导入编号记录导入、恢复、成功分析、复用批次和分析失败，包含时间、句子范围和状态码。没有用户账号或跨文档追踪，日志不含论文正文、原文件名、浏览器标识、IP 地址或 API 密钥。PDF 自身可能包含作者等元数据。Worker 仅用请求来源 IP 做上传限速，每个 Cloudflare 执行位置每分钟允许 5 次导入。
+- 分析密钥只在当前分析中使用，导入令牌只保存在页面内存，D1 中只存令牌的摘要，24 小时后需重新导入。令牌过期不会删除档案。OpenAI 另有[数据保留政策](https://developers.openai.com/api/docs/guides/your-data/#v1decisions)。
 
 ## 关系与生成树
 
@@ -21,7 +28,7 @@ PDF、密钥和分析结果只用于当前页面会话。应用没有上传原�
 
 ## 开发
 
-使用 Node.js 24.22 或更高的 24.x 版本和 npm。在项目根目录运行：
+使用 Node.js 24.22 或更高的 24.x 版本和 npm。在项目根目录运行以下检查。
 
 ```sh
 npm ci
@@ -31,9 +38,36 @@ npm test
 npm run build
 ```
 
-运行 `npm run dev` 同时启动网页与本地 Worker。生产构建输出位于 `.cloudflare/output/v1`。在已获项目部署权限的环境中，`npm run deploy:built` 上传已构建版本，`npm run deploy` 会先重新构建。项目的 Worker 名称是 `logicmap`，自定义域名为 `paper.thanejoss.com`。
+运行 `npm run dev` 将迁移本地模拟 D1 并启动网页和 Worker。首次运行如有提示，确认应用本地迁移即可。开发模式使用固定的本地 UUID，数据位于 `.cloudflare/state`，不会修改生产库。测试使用隔离的 Miniflare D1、R2 和模拟推理服务。
 
-Cloudflare Worker 提供同源 `POST /api/analyze`，每批处理最多 12 个目标句，按整篇文档中的句子编号返回主边、交叉边和独立根。单次提交上限为 3000 句、每句 8000 个 UTF-16 代码单元、JSON 请求体 2 MiB。接口用本次请求携带的 Bearer 密钥访问 OpenAI。
+- 同源 `POST /api/documents` 接收带长度的 `application/pdf` 原件。请求头 `X-Content-SHA256`、`X-Sentences-SHA256`、`X-Sentence-Count` 对应原件摘要、[分句摘要](src/archive/shared.ts)和句子数。响应包含本次导入令牌、已完成句数和关系图。
+- 同源 `POST /api/analyze` 需要 `X-Document-Token` 和 Bearer 密钥。按全文编号每批处理 12 个目标句，最后一批可不足 12 句。一次分析上限为 3000 句、每句 8000 个 UTF-16 代码单元、JSON 请求体 2 MiB。
+
+## 部署与管理
+
+首次发布前在目标 Cloudflare 账号准备私有 R2 桶 `logicmap-pdfs` 和 D1 库 `logicmap-archive`。已有同名资源时核对归属与权限，跳过相应创建命令。保持桶私有，不配置自动清理规则。以下操作需要相应 Cloudflare 权限。
+
+```sh
+npx cf r2 buckets create --name logicmap-pdfs
+npx cf d1 create --name logicmap-archive
+export LOGICMAP_DB_ID='<上一步返回的生产 D1 UUID>'
+npx cf d1 migrations apply "$LOGICMAP_DB_ID"
+```
+
+核对 [Worker 绑定](cloudflare.config.ts) 后再发布。`npm run deploy` 构建并部署，`npm run deploy:built` 上传 `.cloudflare/output/v1` 中的已有构建。Worker 名为 `logicmap`，自定义域名为 `paper.thanejoss.com`。上线后导入即开始长期保存数据，可能产生存储和请求费用。
+
+管理员从有权限的终端运行以下命令，使用项目的 cf 登录凭据。先设置 `LOGICMAP_DB_ID`。如果更改桶名，也要设置 `LOGICMAP_BUCKET` 并保持与 Worker 绑定一致。
+
+```sh
+node scripts/archive-admin.mjs list
+node scripts/archive-admin.mjs logs
+export HASH='<完整的 64 位小写 SHA-256>'
+node scripts/archive-admin.mjs show "$HASH"
+node scripts/archive-admin.mjs logs "$HASH"
+npx cf r2 objects get "$HASH.pdf" --bucket-name "${LOGICMAP_BUCKET:-logicmap-pdfs}" > "$HASH.pdf"
+```
+
+列表和日志每次最多显示最新 100 条。列表中 `imported=0` 表示尚未完成首次存档，可能仍在上传或遇到错误。删除单份档案时运行 `node scripts/archive-admin.mjs delete "$HASH"`，再次输入完整摘要确认。此操作影响共享该文件的所有导入记录。脚本先阻止新访问，删除 R2 原件后再级联删除 D1 中的关系、导入和日志。写入期间请稍后重试。若删除中断，核对数据库和桶后重跑同一命令。删除不阻止以后重新上传。
 
 协作规范取自 [ThaneJoss/Agents.md](https://github.com/ThaneJoss/Agents.md)。PR 和主分支的质量检查复用 [ThaneJoss/github-ci](https://github.com/ThaneJoss/github-ci)。
 

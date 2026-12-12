@@ -1,0 +1,169 @@
+import type { D1Database, R2Bucket, RateLimit } from '@cloudflare/workers-types'
+import { analyzeSentences, DecisionsError, TAXONOMY_VERSION } from '../analysis/index.ts'
+import type { AnalysisResult, AnalysisSentence } from '../analysis/index.ts'
+import { RequestError } from '../request.ts'
+import { BATCH_SIZE, fingerprint, hashText, sha256 } from './shared.ts'
+
+export interface ArchiveBindings {
+  DB: D1Database
+  PDFS: R2Bucket
+  UPLOAD_LIMIT: RateLimit
+}
+
+// Bump when model, prompt, batch boundaries or edge selection changes.
+const version = TAXONOMY_VERSION + '/analysis-1'
+const digestPattern = /^[a-f0-9]{64}$/
+const maxPdfBytes = 50 * 1024 * 1024
+
+interface Visit {
+  id: string
+  document_hash: string
+  sentences_hash: string
+  sentence_count: number
+}
+
+interface Batch {
+  start_index: number
+  sentence_count: number
+  graph: string
+}
+
+function activity(db: D1Database, visit: Visit, kind: 'import' | 'restore' | 'analyze' | 'reuse' | 'error',
+  start: number, count: number, status = 200) {
+  return db.prepare(`INSERT INTO activity (document_hash, visit_id, kind, start_index, sentence_count, status)
+    VALUES (?, ?, ?, ?, ?, ?)`).bind(visit.document_hash, visit.id, kind, start, count, status)
+}
+
+function batches(db: D1Database, visit: Visit, start?: number) {
+  const query = `SELECT start_index, sentence_count, graph FROM relation_batches
+    WHERE document_hash = ? AND sentences_hash = ? AND version = ?`
+  const key = [visit.document_hash, visit.sentences_hash, version]
+  if (start === undefined) return db.prepare(query + ' ORDER BY start_index').bind(...key)
+  return db.prepare(query + ' AND start_index = ?').bind(...key, start)
+}
+
+function restore(rows: Batch[], total: number) {
+  const graph: AnalysisResult = { taxonomyVersion: TAXONOMY_VERSION, edges: [], roots: [], orphans: [] }
+  let completed = 0
+  for (const row of rows) {
+    if (row.start_index !== completed || row.sentence_count !== Math.min(BATCH_SIZE, total - completed)) break
+    const batch: AnalysisResult = JSON.parse(row.graph)
+    graph.edges.push(...batch.edges)
+    graph.roots.push(...batch.roots)
+    graph.orphans.push(...batch.orphans)
+    completed += row.sentence_count
+  }
+  return { completed, graph }
+}
+
+async function savePdf({ DB: db, PDFS }: ArchiveBindings, hash: string, pdf: ArrayBuffer) {
+  const key = hash + '.pdf'
+  const [, state] = await db.batch([
+    db.prepare('INSERT INTO documents (hash, bytes) VALUES (?, ?) ON CONFLICT(hash) DO NOTHING')
+      .bind(hash, pdf.byteLength),
+    db.prepare('SELECT hash FROM documents WHERE hash = ? AND deleting = 0').bind(hash),
+  ])
+  if (!state.results.length) throw new RequestError(409, '文件正在删除，请稍后重新导入。')
+  if (await PDFS.head(key)) return
+
+  // Exclude admin deletion during a write, including repair of a missing object.
+  // A crashed Worker cannot hold the lock permanently.
+  const lease = await db.prepare(`UPDATE documents SET writing_until = unixepoch() + 300
+    WHERE hash = ? AND deleting = 0 AND writing_until <= unixepoch() RETURNING writing_until`)
+    .bind(hash).first<number>('writing_until')
+  if (!lease) throw new RequestError(409, '文件正在存档或删除，请稍后重试。')
+  try {
+    await PDFS.put(key, pdf, {
+      onlyIf: { etagDoesNotMatch: '*' }, sha256: hash,
+      httpMetadata: { contentType: 'application/pdf', contentDisposition: 'attachment', cacheControl: 'private, no-store' },
+    })
+  } finally {
+    await db.prepare('UPDATE documents SET writing_until = 0 WHERE hash = ? AND writing_until = ?')
+      .bind(hash, lease).run()
+  }
+}
+
+export async function importDocument(request: Request, env: ArchiveBindings) {
+  const headers = request.headers
+  const hash = headers.get('X-Content-SHA256') ?? ''
+  const sentencesHash = headers.get('X-Sentences-SHA256') ?? ''
+  const count = Number(headers.get('X-Sentence-Count'))
+  if (headers.get('Content-Type') !== 'application/pdf' || headers.has('Content-Encoding')) {
+    throw new RequestError(415, '请直接上传 PDF 文件。')
+  }
+  if (!digestPattern.test(hash) || !digestPattern.test(sentencesHash) || !Number.isSafeInteger(count) || count < 1) {
+    throw new RequestError(400, '文档摘要或句子数量无效。')
+  }
+  const length = Number(headers.get('Content-Length'))
+  if (!Number.isSafeInteger(length) || length < 1) throw new RequestError(411, '需要提供 PDF 文件长度。')
+  if (length > maxPdfBytes) throw new RequestError(413, '请选择不超过 50 MiB 的 PDF 文件。')
+  const limit = await env.UPLOAD_LIMIT.limit({ key: headers.get('CF-Connecting-IP') ?? 'local' })
+  if (!limit.success) throw new RequestError(429, '导入过于频繁，请稍后重试。')
+
+  // Require possession of the file even for a hit. A hash alone cannot retrieve a graph.
+  const pdf = await request.arrayBuffer()
+  if (pdf.byteLength !== length || !new TextDecoder().decode(pdf.slice(0, 1024)).includes('%PDF-') ||
+      await sha256(pdf) !== hash) {
+    throw new RequestError(400, 'PDF 文件或文件摘要校验失败。')
+  }
+
+  const db = env.DB
+  await savePdf(env, hash, pdf)
+
+  const visit: Visit = { id: crypto.randomUUID(), document_hash: hash, sentences_hash: sentencesHash, sentence_count: count }
+  const token = crypto.randomUUID()
+  const rows = await batches(db, visit).all<Batch>()
+  const saved = restore(rows.results, count)
+  await db.batch([
+    db.prepare(`INSERT INTO visits (id, token_hash, document_hash, sentences_hash, sentence_count, version)
+      SELECT ?, ?, hash, ?, ?, ? FROM documents WHERE hash = ? AND deleting = 0`)
+      .bind(visit.id, await hashText(token), sentencesHash, count, version, hash),
+    activity(db, visit, 'import', 0, count),
+    ...(saved.completed ? [activity(db, visit, 'restore', 0, saved.completed)] : []),
+  ])
+  return { token, ...saved }
+}
+
+export async function analyzeDocument(request: Request, db: D1Database, key: string,
+  { sentences, start, count }: { sentences: AnalysisSentence[]; start: number; count: number }) {
+  if (start % BATCH_SIZE || count !== Math.min(BATCH_SIZE, sentences.length - start)) {
+    throw new RequestError(400, '分析批次与文稿范围不符。')
+  }
+  const token = request.headers.get('X-Document-Token')
+  const visit = token && token.length === 36 && await db.prepare(`SELECT v.id, document_hash, sentences_hash, sentence_count
+    FROM visits v JOIN documents d ON d.hash = v.document_hash
+    WHERE token_hash = ? AND version = ? AND v.created_at > unixepoch() - 86400 AND d.deleting = 0`)
+    .bind(await hashText(token), version).first<Visit>()
+  if (!visit) throw new RequestError(403, '本次导入已失效，请重新导入 PDF。', 'document_access')
+  if (sentences.length !== visit.sentence_count || await fingerprint(sentences) !== visit.sentences_hash) {
+    throw new RequestError(409, '句子与已存档的文稿不一致，请重新导入 PDF。', 'document_access')
+  }
+
+  const lookup = batches(db, visit, start)
+  const cached = await lookup.first<Batch>()
+  if (cached) {
+    await activity(db, visit, 'reuse', start, count).run()
+    return JSON.parse(cached.graph) as AnalysisResult
+  }
+
+  let result: AnalysisResult
+  try {
+    result = await analyzeSentences(sentences, { OPENAI_API_KEY: key }, { start, count, signal: request.signal })
+  } catch (error) {
+    const status = error instanceof DecisionsError ? error.status : 502
+    await activity(db, visit, 'error', start, count, status).run()
+    throw error
+  }
+
+  // Save the graph and its audit entry together. If another request won the
+  // race, both callers render the same persisted batch.
+  const [, , stored] = await db.batch<Batch>([
+    db.prepare(`INSERT INTO relation_batches
+      (document_hash, sentences_hash, version, start_index, sentence_count, graph)
+      VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`)
+      .bind(visit.document_hash, visit.sentences_hash, version, start, count, JSON.stringify(result)),
+    activity(db, visit, 'analyze', start, count),
+    lookup,
+  ])
+  return JSON.parse(stored.results[0].graph) as AnalysisResult
+}
