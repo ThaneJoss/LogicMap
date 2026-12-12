@@ -1,6 +1,6 @@
 import type { D1Database, R2Bucket, RateLimit } from '@cloudflare/workers-types'
 import { analyzeSentences, DecisionsError, TAXONOMY_VERSION } from '../analysis/index.ts'
-import type { AnalysisResult, AnalysisSentence } from '../analysis/index.ts'
+import type { AnalysisResult, AnalysisSentence, Decide } from '../analysis/index.ts'
 import { RequestError } from '../request.ts'
 import { BATCH_SIZE, fingerprint, hashText, sha256 } from './shared.ts'
 
@@ -124,7 +124,7 @@ export async function importDocument(request: Request, env: ArchiveBindings, use
   return { token, ...saved }
 }
 
-export async function analyzeDocument(request: Request, db: D1Database, userId: string, key: string,
+export async function analyzeDocument(request: Request, db: D1Database, userId: string, decide: Decide,
   { sentences, start, count }: { sentences: AnalysisSentence[]; start: number; count: number }) {
   if (start % BATCH_SIZE || count !== Math.min(BATCH_SIZE, sentences.length - start)) {
     throw new RequestError(400, '分析批次与文稿范围不符。')
@@ -148,7 +148,7 @@ export async function analyzeDocument(request: Request, db: D1Database, userId: 
 
   let result: AnalysisResult
   try {
-    result = await analyzeSentences(sentences, { OPENAI_API_KEY: key }, { start, count, signal: request.signal })
+    result = await analyzeSentences(sentences, decide, { start, count, signal: request.signal })
   } catch (error) {
     const status = error instanceof DecisionsError ? error.status : 502
     await activity(db, visit, 'error', start, count, status).run()

@@ -1,4 +1,5 @@
 import { BATCH_SIZE } from '../archive/shared.ts';
+import { RequestError } from '../request.ts';
 import { RELATIONS, TAXONOMY_VERSION } from './relations.ts';
 import type { RelationId } from './relations.ts';
 
@@ -28,12 +29,12 @@ export interface AnalysisResult {
   orphans: string[];
 }
 
-export class DecisionsError extends Error {
-  readonly status: number;
-  constructor(status: number, message: string) {
-    super(message);
+export type Decide = (body: string, signal: AbortSignal) => Promise<Response>;
+
+export class DecisionsError extends RequestError {
+  constructor(status: number, message: string, code = 'upstream_error') {
+    super(status, message, code);
     this.name = 'DecisionsError';
-    this.status = status;
   }
 }
 
@@ -82,8 +83,7 @@ const RUBRIC = [
 ].join('\n');
 
 /** Only antecedents precede their target in reading order. Consumers can join independent batches by ID. */
-export async function analyzeSentences(sentences: readonly AnalysisSentence[], env: {OPENAI_API_KEY?: string}, options: BatchOptions = {}): Promise<AnalysisResult> {
-  if (!env.OPENAI_API_KEY?.trim()) throw new DecisionsError(503, '服务端尚未配置 Decisions API 密钥。');
+export async function analyzeSentences(sentences: readonly AnalysisSentence[], decide: Decide, options: BatchOptions = {}): Promise<AnalysisResult> {
   const start = options.start ?? 0;
   const count = options.count ?? sentences.length - start;
   if (!Number.isInteger(start) || !Number.isInteger(count) || start < 0 || count < 0 || start + count > sentences.length) {
@@ -120,7 +120,7 @@ export async function analyzeSentences(sentences: readonly AnalysisSentence[], e
     const excerpts = [...context].filter(index => index >= 0 && index < sentences.length)
       .sort((a, b) => a - b)
       .map(index => ({id: evidenceId(index), section: sentences[index].section, text: sentences[index].text}));
-    const answers = await requestDecisions(env.OPENAI_API_KEY, questions, excerpts, options.signal);
+    const answers = await requestDecisions(decide, questions, excerpts, options.signal);
     for (const [target, sources] of candidates) {
       const targetId = sentences[target].id;
       const edges: RelationEdge[] = [];
@@ -195,7 +195,7 @@ function pairName(source: number, target: number): string {
   return 'pair_' + source + '_' + target;
 }
 
-async function requestDecisions(key: string, questions: ChoiceQuestion[], excerpts: unknown[], signal?: AbortSignal): Promise<Map<string, Answer>> {
+async function requestDecisions(decide: Decide, questions: ChoiceQuestion[], excerpts: unknown[], signal?: AbortSignal): Promise<Map<string, Answer>> {
   const request = {
     model: 'gpt-6-luna',
     input: [
@@ -204,38 +204,42 @@ async function requestDecisions(key: string, questions: ChoiceQuestion[], excerp
     ],
     questions,
   };
-  let response: Response;
   const deadline = AbortSignal.timeout(55_000);
-  try {
-    response = await fetch('https://api.openai.com/v1/decisions', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + key},
-      body: JSON.stringify(request),
-      signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
-    });
-  } catch (error) {
-    if (signal?.aborted) throw error;
-    if (deadline.aborted) throw new DecisionsError(504, 'Decisions API 响应超时，请重试这一批句子。');
-    throw new DecisionsError(502, '暂时无法连接 Decisions API，请稍后重试。');
-  }
-  if (!response.ok) {
-    await response.body?.cancel();
-    if (response.status === 401) throw new DecisionsError(401, 'Decisions API 密钥无效，请检查密钥。');
-    if (response.status === 403) throw new DecisionsError(403, '此密钥无权访问 Decisions API，请检查项目权限。');
-    if (response.status === 429) throw new DecisionsError(429, 'Decisions API 达到速率或额度限制，请检查额度或稍后重试。');
-    throw new DecisionsError(502, 'Decisions API 请求失败（HTTP ' + response.status + '）。');
-  }
+  const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  let response: Response | undefined;
   let data: unknown;
   try {
+    combined.throwIfAborted();
+    response = await decide(JSON.stringify(request), combined);
     data = await response.json();
-  } catch {
-    throw new DecisionsError(502, 'Decisions API 返回了无法解析的数据。');
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    if (deadline.aborted || response?.status === 504) throw new DecisionsError(504, '分析服务响应超时。');
+    throw new DecisionsError(502, '暂时无法获取分析结果。');
   }
+  if (!response.ok) throw proxyError(response.status, data);
   return parseAnswers(data, questions);
 }
 
+// Keep the error contract independent of upstream text, which may contain
+// request details. No failure here starts another billable request.
+function proxyError(status: number, data: unknown) {
+  if (status === 504) return new DecisionsError(504, '分析服务响应超时。');
+  const code = data && typeof data === 'object' && 'code' in data ? data.code : null;
+  switch (code) {
+    case 'key_missing': return new DecisionsError(409, '请先在账户中心添加 OpenAI API 密钥。', code);
+    case 'key_exhausted': return new DecisionsError(402, '可用密钥的额度已用完，请在账户中心检查额度或更换密钥。', code);
+    case 'key_invalid': return new DecisionsError(422, '密钥无效，请在账户中心更新密钥。', code);
+    case 'key_blocked': return new DecisionsError(403, '密钥无法访问分析服务，请检查项目权限或在账户中心更换密钥。', code);
+    case 'key_busy': return new DecisionsError(409, '密钥正在使用中，请等待当前分析结束。', code);
+    case 'rate_limited': return new DecisionsError(429, '分析请求过于频繁，请稍后再试。', code);
+    case 'login_required': return new DecisionsError(401, '登录已过期，请重新登录。', code);
+    default: return new DecisionsError(502, '分析服务暂时不可用。');
+  }
+}
+
 function parseAnswers(data: unknown, questions: ChoiceQuestion[]): Map<string, Answer> {
-  const invalid = () => new DecisionsError(502, 'Decisions API 的判定结果不完整或格式无效，请重试这一批句子。');
+  const invalid = () => new DecisionsError(502, '分析服务返回的判定结果不完整或格式无效。');
   if (!data || typeof data !== 'object' || !('answers' in data) || !Array.isArray(data.answers)) throw invalid();
   const expected = new Map(questions.map(question => [question.name, question]));
   const answers = new Map<string, Answer>();

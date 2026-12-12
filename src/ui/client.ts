@@ -4,6 +4,7 @@ import type { Edge, Graph, Sentence } from './model'
 
 export class DocumentAccessError extends Error {}
 export class LoginRequiredError extends Error {}
+export class AccountKeyError extends Error {}
 
 export interface User {
   id: string
@@ -67,9 +68,14 @@ async function post(path: string, userId: string, headers: Record<string, string
   })
   const data: unknown = await response.json().catch(() => null)
   if (!response.ok) {
-    const message = isRecord(data) && typeof data.error === 'string' ? data.error : '服务返回 ' + response.status + '，请稍后重试。'
-    if (response.status === 401 && isRecord(data) && data.code === 'login_required') throw new LoginRequiredError(message)
-    if (isRecord(data) && data.code === 'document_access') throw new DocumentAccessError(message)
+    const message = isRecord(data) && typeof data.error === 'string' && data.error.trim()
+      ? data.error : '服务返回 ' + response.status + '，请稍后重试。'
+    const code = isRecord(data) ? data.code : null
+    if (response.status === 401 && code === 'login_required') throw new LoginRequiredError(message)
+    if (code === 'document_access') throw new DocumentAccessError(message)
+    if (code === 'key_missing' || code === 'key_exhausted' || code === 'key_invalid' || code === 'key_blocked') {
+      throw new AccountKeyError(message)
+    }
     throw new Error(message)
   }
   return data
@@ -93,9 +99,9 @@ export async function archiveDocument(userId: string, file: File, sentences: rea
   return { token: data.token, completed: data.completed, graph }
 }
 
-export async function analyzeBatch(userId: string, sentences: readonly Sentence[], start: number, count: number, token: string, key: string, signal: AbortSignal): Promise<Graph> {
+export async function analyzeBatch(userId: string, sentences: readonly Sentence[], start: number, count: number, token: string, signal: AbortSignal): Promise<Graph> {
   const data = await post('/api/analyze', userId, {
-    'Content-Type': 'application/json', Authorization: 'Bearer ' + key, 'X-Document-Token': token
+    'Content-Type': 'application/json', 'X-Document-Token': token
   }, JSON.stringify({ sentences, start, count }), signal)
   return parseGraph(data, sentences, start, start + count)
 }

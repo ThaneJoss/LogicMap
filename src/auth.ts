@@ -1,5 +1,10 @@
+interface Service {
+  fetch(url: string, init?: RequestInit): Promise<Response>;
+}
+
 export interface AuthBindings {
-  LOGIN: { fetch(url: string, init?: RequestInit): Promise<Response> };
+  LOGIN: Service;
+  DECISIONS: Service;
 }
 
 interface User {
@@ -24,10 +29,33 @@ const securityHeaders = {
   'Content-Security-Policy': "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
 };
 
-export async function readSession(request: Request, env: AuthBindings): Promise<User | null> {
+async function verifiedSession(request: Request, env: AuthBindings) {
   if (new URL(request.url).origin !== site) return null;
   const token = cookieValue(request, sessionCookie);
-  return opaque.test(token) ? profile(env, token, client) : null;
+  if (!opaque.test(token)) return null;
+  const user = await profile(env, token, client);
+  return user ? { user, token } : null;
+}
+
+export async function readSession(request: Request, env: AuthBindings): Promise<User | null> {
+  return (await verifiedSession(request, env))?.user ?? null;
+}
+
+// Keep the token inside the service call. Analysis receives no credentials and
+// only invokes the account Worker after checking visit ownership and the cache.
+export async function readDocumentSession(request: Request, env: AuthBindings) {
+  const session = await verifiedSession(request, env);
+  if (!session) return null;
+  const { user, token } = session;
+  return {
+    user,
+    decide(body: string, signal: AbortSignal) {
+      return env.DECISIONS.fetch('https://account.thanejoss.com/internal/logicmap/decisions', {
+        method: 'POST', redirect: 'manual', signal, body,
+        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }
+      });
+    }
+  };
 }
 
 export async function readUsageAccount(request: Request, env: AuthBindings): Promise<User | null> {
@@ -134,8 +162,6 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 async function profile(env: AuthBindings, token: string, audience: 'logicmap' | 'account'): Promise<User | null> {
-  // Only the site token goes to login. Incoming requests may carry separate
-  // document credentials and a user-supplied API key.
   const response = await env.LOGIN.fetch(issuer + '/oauth/userinfo', {
     headers: { Authorization: 'Bearer ' + token }, redirect: 'manual', signal: AbortSignal.timeout(8000)
   });

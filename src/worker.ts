@@ -1,5 +1,4 @@
-import { DecisionsError } from './analysis/index.ts';
-import { handleAuth, readSession, readUsageAccount } from './auth.ts';
+import { handleAuth, readDocumentSession, readUsageAccount } from './auth.ts';
 import type { AuthBindings } from './auth.ts';
 import { analyzeDocument, importDocument, monthlyUsage } from './archive/index.ts';
 import type { ArchiveBindings } from './archive/index.ts';
@@ -62,7 +61,10 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 function parseAnalysis(value: unknown) {
-  if (!record(value) || !Array.isArray(value.sentences) || !value.sentences.length) {
+  if (!record(value) || Object.keys(value).some(key => !['sentences', 'start', 'count'].includes(key))) {
+    throw new RequestError(400, '分析请求只接受句子和分析范围，密钥请在账户中心管理。');
+  }
+  if (!Array.isArray(value.sentences) || !value.sentences.length) {
     throw new RequestError(400, '请先导入含有可提取文字的 PDF。');
   }
   if (value.sentences.length > 3000) {
@@ -75,7 +77,8 @@ function parseAnalysis(value: unknown) {
   }
   const ids = new Set<string>();
   const sentences = value.sentences.map((item: unknown, index): Sentence => {
-    if (!record(item) || typeof item.id !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(item.id) ||
+    if (!record(item) || Object.keys(item).some(key => !['id', 'text', 'page', 'section'].includes(key)) ||
+        typeof item.id !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(item.id) ||
         ids.has(item.id) || typeof item.text !== 'string' || !item.text.trim() || item.text.length > 8000 ||
         typeof item.page !== 'number' || !Number.isSafeInteger(item.page) || item.page < 1 ||
         (item.section !== undefined && (typeof item.section !== 'string' || item.section.length > 512))) {
@@ -110,25 +113,26 @@ export default {
     }
     const origin = request.headers.get('Origin');
     if (origin !== url.origin) return json({ error: '仅接受同源请求。' }, 403);
-    const user = await readSession(request, env).catch(() => undefined);
-    if (user === undefined) return json({ error: '登录服务暂时不可用，请稍后重试。' }, 503);
+    const session = await readDocumentSession(request, env).catch(() => undefined);
+    if (session === undefined) return json({ error: '登录服务暂时不可用，请稍后重试。' }, 503);
     // A new login in another tab must not attribute an in-flight upload to that account.
     const expected = request.headers.get('X-LogicMap-User');
-    if (!user || (expected !== null && user.id !== expected)) {
+    if (!session || (expected !== null && session.user.id !== expected)) {
       return json({ error: '请登录后再导入或分析 PDF。', code: 'login_required' }, 401);
     }
+    if (url.search || ['Authorization', 'X-API-Key', 'API-Key', 'ApiKey', 'OpenAI-Api-Key', 'X-OpenAI-Api-Key']
+      .some(header => request.headers.has(header))) {
+      return json({ error: '此接口不接受密钥或查询参数，请在账户中心管理密钥。' }, 400);
+    }
     try {
-      if (url.pathname === '/api/documents') return json(await importDocument(request, env, user.id));
-      const auth = /^Bearer (\S{1,512})$/i.exec(request.headers.get('Authorization') ?? '');
-      if (!auth) return json({ error: '需要本次分析使用的 OpenAI API 密钥。' }, 401);
+      if (url.pathname === '/api/documents') return json(await importDocument(request, env, session.user.id));
       if (request.headers.get('Content-Type')?.split(';')[0]?.trim() !== 'application/json') {
         return json({ error: '请以 JSON 格式提交清洗后的句子。' }, 415);
       }
       const payload = parseAnalysis(await readPayload(request));
-      return json(await analyzeDocument(request, env.DB, user.id, auth[1], payload));
+      return json(await analyzeDocument(request, env.DB, session.user.id, session.decide, payload));
     } catch (error) {
       if (error instanceof RequestError) return json({ error: error.message, code: error.code }, error.status);
-      if (error instanceof DecisionsError) return json({ error: error.message }, error.status);
       return json({ error: '存档或分析服务暂时不可用，请稍后重试。' }, 502);
     }
   }

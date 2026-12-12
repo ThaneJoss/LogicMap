@@ -29,4 +29,4 @@
 
 ## Decisions API
 
-调用官方 `POST https://api.openai.com/v1/decisions`，模型为 `gpt-6-luna`。接口接收命名的 `choice` 问题，返回选择和置信度。应用读取已声明的选项并验证问题名称，每个问题必须恰好得到一个有效答案。[Decisions 指南](https://developers.openai.com/api/docs/guides/decisions) · [Create a decision](https://developers.openai.com/api/reference/resources/decisions/methods/create)
+通过文档归属、分句摘要和缓存检查后，工作台仅将未命中的批次交给私有服务绑定 `DECISIONS`。账户中心的 `LogicMapDecisions` 入口核对统一登录会话，使用当前账户的默认密钥调用官方 `POST https://api.openai.com/v1/decisions`，模型为 `gpt-6-luna`。接口接收命名的 `choice` 问题，返回选择和置信度。应用读取已声明的选项并验证问题名称，每个问题必须恰好得到一个有效答案。[Decisions 指南](https://developers.openai.com/api/docs/guides/decisions) · [Create a decision](https://developers.openai.com/api/reference/resources/decisions/methods/create)
