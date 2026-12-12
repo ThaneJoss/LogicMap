@@ -139,6 +139,38 @@ test('cache is scoped to the PDF bytes, sentence fingerprint and analysis versio
   assert.equal(upstream.mock.callCount(), 1);
 });
 
+test('the PDF cleanup release expires v1 batches and visits even when the sentence fingerprint is identical', async t => {
+  const { env, upstream } = await setup(t);
+  const old = await open(env);
+  assert.equal((await analyze(env, old.token)).status, 200);
+  // Simulate records written before the upgrade, including a still-live token.
+  const v1 = 'logicmap-discourse-1/analysis-1';
+  await env.DB.batch([
+    env.DB.prepare('UPDATE visits SET version = ?').bind(v1),
+    env.DB.prepare('UPDATE relation_batches SET version = ?').bind(v1),
+  ]);
+
+  const fresh = await open(env);
+  assert.equal(fresh.completed, 0);
+  assert.deepEqual(fresh.graph.edges, []);
+  assert.equal((await analyze(env, old.token)).status, 403);
+  assert.equal(upstream.mock.callCount(), 1);
+
+  assert.equal((await analyze(env, fresh.token)).status, 200);
+  assert.equal(upstream.mock.callCount(), 2);
+  const restored = await open(env);
+  assert.equal(restored.completed, 12);
+  assert.equal(restored.graph.edges.length, 1);
+  assert.equal((await analyze(env, restored.token)).status, 200);
+  assert.equal(upstream.mock.callCount(), 2);
+  const versions = await env.DB.prepare('SELECT version FROM relation_batches ORDER BY version').all();
+  assert.equal(versions.results.length, 2);
+  assert.ok(versions.results.some(row => row.version === v1));
+  const logs = await env.DB.prepare('SELECT kind FROM activity ORDER BY id').all();
+  assert.deepEqual(logs.results.map(row => row.kind), ['import', 'analyze', 'import', 'analyze', 'import', 'restore', 'reuse']);
+  assert.equal((await env.PDFS.list()).objects.length, 1);
+});
+
 test('an existing archive requires the original bytes and a live import token', async t => {
   const { env, upstream } = await setup(t);
   const { token } = await open(env);

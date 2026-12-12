@@ -10,8 +10,9 @@ export interface ArchiveBindings {
   UPLOAD_LIMIT: RateLimit
 }
 
-// Bump when model, prompt, batch boundaries or edge selection changes.
-const version = TAXONOMY_VERSION + '/analysis-1'
+// Bump for changes to PDF cleanup, segmentation, model, prompt, batching or edge selection.
+// A new generation invalidates old visits and batches even for identical sentence text.
+const version = TAXONOMY_VERSION + '/analysis-2'
 const digestPattern = /^[a-f0-9]{64}$/
 const maxPdfBytes = 50 * 1024 * 1024
 
