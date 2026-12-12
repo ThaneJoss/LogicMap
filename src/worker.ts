@@ -3,17 +3,15 @@ import type { AuthBindings } from './auth.ts';
 import { analyzeDocument, importDocument, monthlyUsage } from './archive/index.ts';
 import type { ArchiveBindings } from './archive/index.ts';
 import { BATCH_SIZE } from './archive/shared.ts';
+import type { AnalysisSentence } from './analysis/index.ts';
 import { RequestError } from './request.ts';
 
 interface Bindings extends ArchiveBindings, AuthBindings {
   ASSETS: { fetch(request: Request): Promise<Response> };
 }
 
-interface Sentence {
-  id: string;
-  text: string;
+interface Sentence extends AnalysisSentence {
   page: number;
-  section?: string;
 }
 
 const maxBytes = 2 * 1024 * 1024;
@@ -77,16 +75,16 @@ function parseAnalysis(value: unknown) {
   }
   const ids = new Set<string>();
   const sentences = value.sentences.map((item: unknown, index): Sentence => {
-    if (!record(item) || Object.keys(item).some(key => !['id', 'text', 'page', 'section'].includes(key)) ||
+    if (!record(item) || Object.keys(item).some(key => !['id', 'text', 'page', 'section', 'block'].includes(key)) ||
         typeof item.id !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(item.id) ||
         ids.has(item.id) || typeof item.text !== 'string' || !item.text.trim() || item.text.length > 8000 ||
         typeof item.page !== 'number' || !Number.isSafeInteger(item.page) || item.page < 1 ||
-        (item.section !== undefined && (typeof item.section !== 'string' || item.section.length > 512))) {
+        (item.section !== undefined && (typeof item.section !== 'string' || item.section.length > 512)) ||
+        (item.block !== undefined && item.block !== 'paragraph' && item.block !== 'item')) {
       throw new RequestError(400, `第 ${index + 1} 句的文本、页码或编号无效。`);
     }
     ids.add(item.id);
-    return { id: item.id, text: item.text.trim(), page: item.page,
-      ...(typeof item.section === 'string' && { section: item.section }) };
+    return { id: item.id, text: item.text.trim(), page: item.page, section: item.section, block: item.block };
   });
   return { sentences, start, count: Math.min(count, sentences.length - start) };
 }

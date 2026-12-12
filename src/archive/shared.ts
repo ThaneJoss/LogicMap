@@ -13,6 +13,6 @@ export function hashText(text: string) {
 
 // Stable across JSON property order and the worker's input normalization.
 export function fingerprint(sentences: readonly AnalysisSentence[]) {
-  return hashText(JSON.stringify(sentences.map(({ id, text, page, section }) =>
-    [id, text.trim(), page, section])))
+  return hashText(JSON.stringify(sentences.map(({ id, text, page, section, block }) =>
+    [id, text.trim(), page, section, ...(block ? [block] : [])])))
 }

@@ -5,6 +5,7 @@ export interface PaperSentence {
   text: string
   page: number
   section?: string
+  block?: 'paragraph' | 'item'
 }
 
 export interface PageFragment {
@@ -42,7 +43,9 @@ export function segmentMarkdown(markdown: string) {
       if (text) {
         const id = 's' + (sentences.length + 1)
         const parts = spans.filter(span => span.end > start && span.start < end)
-        sentences.push({ id, text, page: parts[0].page, section: paragraph.section })
+        const sentence: PaperSentence = { id, text, page: parts[0].page, section: paragraph.section }
+        if (start === 0) sentence.block = paragraph.block
+        sentences.push(sentence)
         for (const span of parts) {
           let list = fragments.get(span.page)
           if (!list) fragments.set(span.page, list = [])

@@ -3,28 +3,32 @@
 interface Paragraph {
   parts: { page: number; text: string }[]
   section?: string
+  block: 'paragraph' | 'item'
 }
 
 const sentenceEnd = /[。！？.!?][”’"')\]]*$/u
-const listMarker = /^(?:\d{1,3}[.)](?:\s+|$)|[（(]\d{1,3}[）)]\s+|[一二三四五六七八九十\d]+、\s*)/u
+// Keep decimals and signed measurements intact. Chinese numbering need not
+// be followed by whitespace.
+const listMarker = /^(?:(?:\d{1,3}[.)．）]|[（(][一二三四五六七八九十\d]{1,3}[）)])(?=\s|$|\p{Script=Han})|[一二三四五六七八九十\d]{1,3}、|[•●◦▪‣]|[-*+](?=\s)(?!\s*[+\d.−]))\s*/u
 const caption = /^(?:fig(?:ure)?\.?|table|图|表)\s*(?:[A-Z]?\d+(?:[.-]\d+)*[a-z]?|[IVXLCDM]+)\s*(?:[:：。]|[.—–](?=\s|$))/iu
 const equationNumber = /^[,，]?\s*\(\d+[a-z]?\)$/iu
 const displayMath = /^(?:\{[^}]+\}|[\p{L}\d_]+(?:\([^)]*\))?)\s*(?:=|∈|≈|≔)/u
 const unfinished = /(?:\b(?:a|an|the|on|of|and|or|from|to|in|by|with|using|for|between|was|were)|[,，、])$/u
 
 function parseBlock(raw: string) {
-  const text = raw
+  const plain = raw.replace(/\*\*|__/gu, '')
+  const marker = listMarker.exec(plain)?.[0]
+  const text = plain.slice(marker?.length ?? 0)
     .replace(/!\[[^\]]*\]\([^)]*\)/gu, '')
     .replace(/\[([^\]]+)\]\([^)]*\)/gu, '$1')
-    .replace(/^\s*(?:#{1,6}\s+|[-*+•]\s+|>\s*)/gmu, '')
-    .replace(/\*\*|__|(?<!\w)[*_](?=\S)|(?<=\S)[*_](?!\w)|`/gu, '')
+    .replace(/^\s*(?:#{1,6}\s+|>\s*)/gmu, '')
+    .replace(/(?<!\w)[*_](?=\S)|(?<=\S)[*_](?!\w)|`/gu, '')
     .replace(/(\p{L})-\s*\n\s*(?=\p{Ll})/gu, '$1')
     .replace(/(?<=\p{L})-\s+(?=\p{Lu})|(?<=\d)-\s+(?=\p{L})/gu, '-')
     .replace(/\s+/gu, ' ')
     .trim()
   const heading = (/^#{1,6}\s/u.test(raw) || /^\*\*[^*]+\*\*$/u.test(raw)) && !sentenceEnd.test(text)
-  const list = listMarker.test(text) || /^[-*+•]\s/u.test(raw)
-  return { text, heading, list }
+  return { text, heading, list: !!marker }
 }
 
 type Block = ReturnType<typeof parseBlock>
@@ -41,10 +45,30 @@ function isTableRow(text: string) {
   return numbers >= 4 && numbers * 3 >= tokens.length && !sentenceEnd.test(text)
 }
 
+// A single newline also occurs inside prose. A wrapped figure number or
+// measurement needs to stay in its sentence, even when followed by a period.
+function splitItems(raw: string) {
+  const lines = raw.trim().split('\n')
+  if (lines.length === 1) return lines
+  const parts: string[] = []
+  let start = 0
+  let listing = false
+  for (const [i, line] of lines.entries()) {
+    const marker = listMarker.exec(line.trimStart().replace(/\*\*|__/gu, ''))?.[0]
+    if (!marker) continue
+    if (i && !listing && !/[:：]\s*$/u.test(lines[i - 1]) && !/^[-*+•●◦▪‣]/u.test(marker)) continue
+    if (i > start) parts.push(lines.slice(start, i).join('\n'))
+    start = i
+    listing = true
+  }
+  parts.push(lines.slice(start).join('\n'))
+  return parts
+}
+
 // Use nearby captions to distinguish labels and measurements from short prose.
 // A reference like "Figure 2 shows ..." is not a caption.
 function pageBlocks(page: string) {
-  const blocks = page.split(/\n\s*\n/u).map(raw => parseBlock(raw.trim())).filter(b => b.text)
+  const blocks = page.split(/\n\s*\n/u).flatMap(splitItems).map(raw => parseBlock(raw.trim())).filter(b => b.text || b.list)
   const excluded = new Set<number>()
   for (const [i, block] of blocks.entries()) {
     if (!caption.test(block.text)) continue
@@ -118,12 +142,23 @@ export function proseParagraphs(markdown: string) {
   let section: string | undefined
   let skipSection = false
   let previous: Paragraph | undefined
+  let pendingItem = false
   const pages = markdown.split(/<!--\s*PAGE_BREAK\s*-->/iu)
   for (const [index, page] of pages.entries()) {
     const blocks = pageBlocks(page)
     let inEquation = false
     for (const block of index === 0 ? fromAbstract(blocks) : blocks) {
       let { text } = block
+      const item = block.list || pendingItem
+      pendingItem = false
+      if (!text && block.list) {
+        // Some list numbers occupy their own block. A display equation can
+        // also end with a separate number, which must not label the next prose.
+        pendingItem = !skipSection && !inEquation
+        inEquation = false
+        previous = undefined
+        continue
+      }
       if (equationNumber.test(text)) {
         previous = undefined
         inEquation = false
@@ -149,17 +184,13 @@ export function proseParagraphs(markdown: string) {
         previous = undefined
         continue
       }
-      if (block.list) {
-        previous = undefined
-        text = text.replace(listMarker, '')
-        if (!text) continue
-      }
+      if (item) previous = undefined
       const part = { page: index + 1, text }
       const last = previous?.parts.at(-1)
       if (previous && last && part.page - last.page <= 1 && continues(last.text, text, part.page !== last.page)) {
         previous.parts.push(part)
       } else {
-        previous = { parts: [part], section }
+        previous = { parts: [part], section, block: item ? 'item' : 'paragraph' }
         paragraphs.push(previous)
       }
     }

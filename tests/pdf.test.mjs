@@ -26,6 +26,54 @@ test('preserves Chinese sentence boundaries and page fragments across scripts', 
   assert.deepEqual(fragments.get(2)[0], { id: 's1', text: '一个模型。' })
 })
 
+test('marks only paragraph and item starts, including an isolated number and wrapped list lines', () => {
+  const md = [
+    '## Findings', 'We ran a trial. The results were:',
+    '1. Costs fell. This held across\nsites.\n2. Time fell. Accuracy held.',
+    '3)', 'Recall improved.', 'We repeated the trial. See Fig. 2.',
+  ].join('\n\n')
+  const { sentences, fragments } = segmentMarkdown(md)
+  assert.deepEqual(sentences.map(s => [s.text, s.block]), [
+    ['We ran a trial.', 'paragraph'], ['The results were:', undefined],
+    ['Costs fell.', 'item'], ['This held across sites.', undefined],
+    ['Time fell.', 'item'], ['Accuracy held.', undefined], ['Recall improved.', 'item'],
+    ['We repeated the trial.', 'paragraph'], ['See Fig. 2.', undefined],
+  ])
+  assert.ok(sentences.every(s => s.block || !Object.hasOwn(s, 'block')))
+  assert.deepEqual(fragments.get(1).map(f => f.text), sentences.map(s => s.text))
+})
+
+test('recognizes bullets and Chinese enumeration without changing continuation pages', () => {
+  const md = [
+    '## 步骤', '一、采集数据。过滤重复样本。\n（二）训练模型。\n3、评估。',
+    '• The first task uses two', '<!-- PAGE_BREAK -->', 'independent inputs. It works.',
+    '- Derive a score.\n* Test it.\n+ Publish it.',
+  ].join('\n\n')
+  const { sentences, fragments } = segmentMarkdown(md)
+  assert.deepEqual(sentences.map(s => [s.text, s.page, s.block]), [
+    ['采集数据。', 1, 'item'], ['过滤重复样本。', 1, undefined], ['训练模型。', 1, 'item'],
+    ['评估。', 1, 'item'], ['The first task uses two independent inputs.', 1, 'item'],
+    ['It works.', 2, undefined], ['Derive a score.', 2, 'item'],
+    ['Test it.', 2, 'item'], ['Publish it.', 2, 'item'],
+  ])
+  assert.deepEqual(fragments.get(1).at(-1), { id: 's5', text: 'The first task uses two' })
+  assert.deepEqual(fragments.get(2)[0], { id: 's5', text: 'independent inputs.' })
+})
+
+test('does not interpret measurements, years or equation numbers as list markers', () => {
+  const md = [
+    '2.5% were excluded.', '- 0.3 was the lower bound.', '+ 0.5 was the upper bound.',
+    'We analyzed data from 2025.', 'L = a + b', '(1)', 'where a is fixed.',
+    'F = Sum(x)', '#### (2)', 'This is the output.',
+  ].join('\n\n')
+  const { sentences } = segmentMarkdown(md)
+  assert.ok(sentences.every(s => s.block === 'paragraph'))
+  assert.deepEqual(sentences.map(s => s.text), [
+    '2.5% were excluded.', '- 0.3 was the lower bound.', '+ 0.5 was the upper bound.',
+    'We analyzed data from 2025.', 'where a is fixed.', 'This is the output.',
+  ])
+})
+
 test('matches split lines, ligatures, terminal punctuation and repeated text to original PDF runs', () => {
   const runs = ['We ﬁnd new re-', 'sults. A repeat. A repeat.']
   const fragments = [
@@ -173,4 +221,20 @@ test('keeps real headings through a long chart and skips fragmented and numbered
   ])
   assert.ok(sentences.every(s => s.section === 'Approach'))
   assert.deepEqual(fragments.get(2), [{ id: 's4', text: 'consistent gains.' }])
+})
+
+test('preserves wrapped numbers and references while recognizing emphasized list markers', () => {
+  const { sentences } = segmentMarkdown([
+    'The sample size was\n32. We then repeated the trial.',
+    'See Equation\n(2) for details.', 'As shown in Fig.\n2. The effect is evident.',
+    'Examples:\n**1.** First test.\n**2.** Second test.',
+    'We noted the following:\n1. Large changes\n2. Small changes',
+  ].join('\n\n'))
+  assert.deepEqual(sentences.map(s => [s.text, s.block]), [
+    ['The sample size was 32.', 'paragraph'], ['We then repeated the trial.', undefined],
+    ['See Equation (2) for details.', 'paragraph'], ['As shown in Fig. 2.', 'paragraph'],
+    ['The effect is evident.', undefined], ['Examples:', 'paragraph'],
+    ['First test.', 'item'], ['Second test.', 'item'], ['We noted the following:', 'paragraph'],
+    ['Large changes', 'item'], ['Small changes', 'item'],
+  ])
 })

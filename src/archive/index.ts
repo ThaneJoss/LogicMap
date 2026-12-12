@@ -1,6 +1,6 @@
 import type { D1Database, R2Bucket, RateLimit } from '@cloudflare/workers-types'
 import { analyzeSentences, DecisionsError, TAXONOMY_VERSION } from '../analysis/index.ts'
-import type { AnalysisResult, AnalysisSentence, Decide } from '../analysis/index.ts'
+import type { AnalysisResult, AnalysisSentence, Decide, DecisionRecord } from '../analysis/index.ts'
 import { RequestError } from '../request.ts'
 import { BATCH_SIZE, fingerprint, hashText, sha256 } from './shared.ts'
 
@@ -12,7 +12,7 @@ export interface ArchiveBindings {
 
 // Bump for changes to PDF cleanup, segmentation, model, prompt, batching or edge selection.
 // A new generation invalidates old visits and batches even for identical sentence text.
-const version = TAXONOMY_VERSION + '/analysis-2'
+const version = TAXONOMY_VERSION + '/analysis-3'
 const digestPattern = /^[a-f0-9]{64}$/
 const maxPdfBytes = 50 * 1024 * 1024
 
@@ -36,7 +36,8 @@ function activity(db: D1Database, visit: Visit, kind: 'import' | 'restore' | 'an
 }
 
 function batches(db: D1Database, visit: Visit, start?: number) {
-  const query = `SELECT start_index, sentence_count, graph FROM relation_batches
+  // Keep per-question decisions private on fresh reads, cache hits and restores.
+  const query = `SELECT start_index, sentence_count, json_remove(graph, '$.decisions') AS graph FROM relation_batches
     WHERE document_hash = ? AND sentences_hash = ? AND version = ?`
   const key = [visit.document_hash, visit.sentences_hash, version]
   if (start === undefined) return db.prepare(query + ' ORDER BY start_index').bind(...key)
@@ -147,9 +148,10 @@ export async function analyzeDocument(request: Request, db: D1Database, userId: 
     return JSON.parse(cached.graph) as AnalysisResult
   }
 
+  const decisions: DecisionRecord[] = []
   let result: AnalysisResult
   try {
-    result = await analyzeSentences(sentences, decide, { start, count, signal: request.signal })
+    result = await analyzeSentences(sentences, decide, { start, count, signal: request.signal, decisions })
   } catch (error) {
     const status = error instanceof DecisionsError ? error.status : 502
     await activity(db, visit, 'error', start, count, status).run()
@@ -162,7 +164,7 @@ export async function analyzeDocument(request: Request, db: D1Database, userId: 
     db.prepare(`INSERT INTO relation_batches
       (document_hash, sentences_hash, version, start_index, sentence_count, graph)
       VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`)
-      .bind(visit.document_hash, visit.sentences_hash, version, start, count, JSON.stringify(result)),
+      .bind(visit.document_hash, visit.sentences_hash, version, start, count, JSON.stringify({ ...result, decisions })),
     activity(db, visit, 'analyze', start, count),
     lookup,
   ])
