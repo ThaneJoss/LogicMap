@@ -1,7 +1,7 @@
 import './style.css'
 import { BATCH_SIZE } from '../archive/shared'
 import type { PaperPdf, PdfView } from '../pdf'
-import { AccountKeyError, analyzeBatch, archiveDocument, DocumentAccessError, getSession, LoginRequiredError, signOut } from './client'
+import { AccountKeyError, analyzeBatch, archiveDocument, DocumentAccessError, getAnalysisKeyState, getSession, LoginRequiredError, signOut } from './client'
 import type { User } from './client'
 import { annotateExample, exampleFile } from './example'
 import { element, emptyGraph } from './model'
@@ -38,6 +38,8 @@ let documentToken: string | null = null
 let pendingDocument: AbortController | null = null
 let pendingArchive: AbortController | null = null
 let analysis: AbortController | null = null
+let keyCheck: AbortController | null = null
+let keyAction: 'analyze' | 'recharge' | 'retry' | null = null
 
 function notice(id: string, message = '', isError = false) {
   const node = byId(id)
@@ -60,6 +62,7 @@ function displayUser(next: User | null) {
 
 // Remove the old document synchronously, even if loading the example later fails.
 function clearWorkspace() {
+  resetKeyState()
   pendingDocument?.abort()
   pendingArchive?.abort()
   analysis?.abort()
@@ -163,13 +166,55 @@ function updatePage(page: number) {
 }
 function actions() {
   const total = paper?.sentences.length ?? 0
+  const unfinished = !!documentToken && completed < total
+  const ready = unfinished && !analysis && !pendingDocument && !keyCheck
   retryButton.hidden = !original || !!documentToken || !!pendingArchive || !!pendingDocument
-  analyzeButton.hidden = !documentToken || !!analysis || !total || completed >= total
-  analyzeButton.disabled = !!pendingDocument
+  analyzeButton.hidden = !ready || keyAction !== 'analyze'
+  byId('recharge').hidden = !ready || keyAction !== 'recharge'
+  byId('retry-key').hidden = !ready || keyAction !== 'retry'
   analyzeButton.textContent = completed ? '继续分析' : '分析句间关系'
-  byId('analysis-info').hidden = analyzeButton.hidden && !analysis
+  byId('analysis-info').hidden = !unfinished
   byId('stop').hidden = !analysis
 }
+
+function resetKeyState() {
+  keyCheck?.abort()
+  keyCheck = null
+  keyAction = null
+  notice('key-status')
+}
+
+async function checkAnalysisKey() {
+  if (!user || !paper || !documentToken || completed >= paper.sentences.length ||
+      signingOut || pendingDocument || analysis || keyCheck) return
+  const controller = new AbortController()
+  keyCheck = controller
+  actions()
+  notice('key-status', '正在检查个人密钥…')
+  try {
+    const state = await getAnalysisKeyState(user.id, controller.signal)
+    if (controller.signal.aborted) return
+    keyAction = state === 'active' ? 'analyze' : 'recharge'
+    notice('key-status', {
+      active: '你的个人密钥已启用。',
+      missing: '请先前往账户中心充值，填写自己的密钥。',
+      exhausted: '你的个人密钥额度已用尽，请充值后继续。',
+      invalid: '你的个人密钥已失效，请前往账户中心更换。',
+      blocked: '你的个人密钥暂不可用，请前往账户中心检查。'
+    }[state])
+  } catch (error) {
+    if (controller.signal.aborted) return
+    if (error instanceof LoginRequiredError) return sessionExpired()
+    keyAction = 'retry'
+    notice('key-status', '暂时无法确认个人密钥状态，请稍后重新检查。')
+  } finally {
+    if (keyCheck === controller) {
+      keyCheck = null
+      actions()
+    }
+  }
+}
+
 function stopAnalysis() {
   if (!analysis) return
   analysis.abort()
@@ -213,6 +258,7 @@ async function loadDocument(file?: File) {
     view = nextView
     original = file ?? null
     documentToken = null
+    resetKeyState()
     const isExample = !file
     completed = isExample ? paper.sentences.length : 0
     graph = isExample ? annotateExample(paper.sentences) : emptyGraph()
@@ -268,6 +314,7 @@ async function saveDocument() {
     if (completed === sentences.length) message += '已恢复全部 ' + completed + ' 句的分析结果。'
     else if (completed) message += '已恢复前 ' + completed + ' 句的分析结果，共 ' + sentences.length + ' 句，可继续分析。'
     notice('analysis-status', message)
+    void checkAnalysisKey()
   } catch (error) {
     if (controller.signal.aborted) return
     if (error instanceof LoginRequiredError) return sessionExpired()
@@ -279,7 +326,8 @@ async function saveDocument() {
 }
 
 async function runAnalysis() {
-  if (!user || !paper || !documentToken || analysis || pendingDocument || completed >= paper.sentences.length) return
+  if (!user || !paper || !documentToken || analysis || pendingDocument || keyCheck ||
+      keyAction !== 'analyze' || completed >= paper.sentences.length) return
   const owner = user.id
   const controller = new AbortController()
   const sentences = paper.sentences
@@ -305,15 +353,12 @@ async function runAnalysis() {
     if (error instanceof LoginRequiredError) return sessionExpired()
     if (error instanceof DocumentAccessError) {
       documentToken = null
+      resetKeyState()
       notice('analysis-status', error.message + ' 点击「重试存档」可重新导入当前 PDF。', true)
     } else if (error instanceof AccountKeyError) {
-      notice('analysis-status', error.message, true)
-      const recharge = element('a', '', '前往账户中心充值')
-      recharge.id = 'recharge'
-      recharge.href = 'https://account.thanejoss.com/recharge'
-      recharge.target = '_blank'
-      recharge.rel = 'noopener noreferrer'
-      byId('analysis-status').append(' ', recharge)
+      keyAction = 'recharge'
+      notice('key-status', error.message)
+      notice('analysis-status', completed ? '已保存前 ' + completed + ' 句的分析结果。' : '')
     } else {
       notice('analysis-status', error instanceof Error ? error.message : '服务暂时不可用。', true)
     }
@@ -322,9 +367,15 @@ async function runAnalysis() {
   }
 }
 
+// Returning from the account center may fire both events. Share one session
+// check and key lookup, and leave the next paid analysis to an explicit click.
+async function onReturn() {
+  if (!document.hidden && await refreshSession()) void checkAnalysisKey()
+}
+
 signOutButton.addEventListener('click', () => { void logout() })
-window.addEventListener('focus', () => { void refreshSession() })
-document.addEventListener('visibilitychange', () => { if (!document.hidden) void refreshSession() })
+window.addEventListener('focus', onReturn)
+document.addEventListener('visibilitychange', onReturn)
 window.addEventListener('pagehide', () => {
   checking = null
   displayUser(null)
@@ -350,6 +401,7 @@ drop.addEventListener('drop', event => {
 })
 demoButton.addEventListener('click', () => { void loadDocument() })
 retryButton.addEventListener('click', () => { if (!pendingDocument) void saveDocument() })
+byId('retry-key').addEventListener('click', () => { void checkAnalysisKey() })
 analyzeButton.addEventListener('click', () => { void runAnalysis() })
 byId('stop').addEventListener('click', stopAnalysis)
 byId('prev').addEventListener('click', () => view?.goToPage(currentPage - 1))

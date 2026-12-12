@@ -227,8 +227,8 @@ function proxyError(status: number, data: unknown) {
   if (status === 504) return new DecisionsError(504, '分析服务响应超时。');
   const code = data && typeof data === 'object' && 'code' in data ? data.code : null;
   switch (code) {
-    case 'key_missing': return new DecisionsError(409, '请先在账户中心添加 OpenAI API 密钥。', code);
-    case 'key_exhausted': return new DecisionsError(402, '可用密钥的额度已用完，请在账户中心检查额度或更换密钥。', code);
+    case 'key_missing': return new DecisionsError(409, '请先前往账户中心充值，填写自己的 OpenAI API 密钥。', code);
+    case 'key_exhausted': return new DecisionsError(402, '你的密钥额度已用尽，请在账户中心检查额度或更换密钥。', code);
     case 'key_invalid': return new DecisionsError(422, '密钥无效，请在账户中心更新密钥。', code);
     case 'key_blocked': return new DecisionsError(403, '密钥无法访问分析服务，请检查项目权限或在账户中心更换密钥。', code);
     case 'key_busy': return new DecisionsError(409, '密钥正在使用中，请等待当前分析结束。', code);

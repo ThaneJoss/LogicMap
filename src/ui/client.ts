@@ -31,6 +31,21 @@ export async function getSession(): Promise<User | null> {
   return { id: data.user.id, name: data.user.name }
 }
 
+export async function getAnalysisKeyState(userId: string, signal: AbortSignal) {
+  const response = await fetch('/api/auth/analysis-key', {
+    ...sameOrigin, headers: { 'X-LogicMap-User': userId },
+    signal: AbortSignal.any([signal, AbortSignal.timeout(10000)])
+  })
+  if (response.status === 401) throw new LoginRequiredError('登录已失效或账户已切换。')
+  if (!response.ok) throw new Error('暂时无法确认个人密钥状态。')
+  const data: unknown = await response.json()
+  const state = isRecord(data) ? data.state : null
+  if (state === 'active' || state === 'missing' || state === 'exhausted' || state === 'invalid' || state === 'blocked') {
+    return state
+  }
+  throw new Error('个人密钥状态无效。')
+}
+
 export async function signOut() {
   const response = await fetch('/api/auth/sign-out', {
     ...sameOrigin, method: 'POST', signal: AbortSignal.timeout(10000)
