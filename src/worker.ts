@@ -1,6 +1,7 @@
 import { handleAuth, readDocumentSession, readUsageAccount } from './auth.ts';
 import type { AuthBindings } from './auth.ts';
-import { analyzeDocument, importDocument, monthlyUsage } from './archive/index.ts';
+import { listFiles, readFile } from './archive/files.ts';
+import { analyzeDocument, importDocument, monthlyUsage, reopenDocument } from './archive/index.ts';
 import type { ArchiveBindings } from './archive/index.ts';
 import { BATCH_SIZE } from './archive/shared.ts';
 import { RequestError } from './request.ts';
@@ -105,7 +106,10 @@ export default {
       }
     }
     if (url.pathname.startsWith('/api/auth/')) return handleAuth(request, env);
-    if (url.pathname !== '/api/analyze' && url.pathname !== '/api/documents') return json({ error: '接口不存在。' }, 404);
+    const library = ['/api/documents/list', '/api/documents/file', '/api/documents/reopen'].includes(url.pathname);
+    if (!library && url.pathname !== '/api/analyze' && url.pathname !== '/api/documents') {
+      return json({ error: '接口不存在。' }, 404);
+    }
     if (request.method !== 'POST') {
       const response = json({ error: '请使用 POST。' }, 405);
       response.headers.set('Allow', 'POST');
@@ -117,7 +121,7 @@ export default {
     if (session === undefined) return json({ error: '登录服务暂时不可用，请稍后重试。' }, 503);
     // A new login in another tab must not attribute an in-flight upload to that account.
     const expected = request.headers.get('X-LogicMap-User');
-    if (!session || (expected !== null && session.user.id !== expected)) {
+    if (!session || ((library || expected !== null) && session.user.id !== expected)) {
       return json({ error: '请登录后再导入或分析 PDF。', code: 'login_required' }, 401);
     }
     if (url.search || ['Authorization', 'X-API-Key', 'API-Key', 'ApiKey', 'OpenAI-Api-Key', 'X-OpenAI-Api-Key']
@@ -125,7 +129,11 @@ export default {
       return json({ error: '此接口不接受密钥或查询参数，请在账户中心管理密钥。' }, 400);
     }
     try {
-      if (url.pathname === '/api/documents') return json(await importDocument(request, env, session.user.id));
+      const userId = session.user.id;
+      if (url.pathname === '/api/documents/list') return json(await listFiles(request, env.DB, userId));
+      if (url.pathname === '/api/documents/file') return await readFile(request, env, userId);
+      if (url.pathname === '/api/documents/reopen') return json(await reopenDocument(request, env, userId));
+      if (url.pathname === '/api/documents') return json(await importDocument(request, env, userId));
       if (request.headers.get('Content-Type')?.split(';')[0]?.trim() !== 'application/json') {
         return json({ error: '请以 JSON 格式提交清洗后的句子。' }, 415);
       }

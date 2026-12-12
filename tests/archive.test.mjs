@@ -71,6 +71,145 @@ function analyze(env, token, start = 0, text = sentences, cookie = session('A'))
   }), env);
 }
 
+const alice = { Cookie: session('A'), 'X-LogicMap-User': 'alice' };
+const bob = { Cookie: session('B'), 'X-LogicMap-User': 'bob' };
+
+async function library(env, route, { headers = alice, file = pdf, text = sentences } = {}) {
+  const fields = { Origin: origin, ...headers };
+  if (route !== 'list') fields['X-Content-SHA256'] = hash(file);
+  if (route === 'reopen') {
+    fields['X-Sentences-SHA256'] = await fingerprint(text);
+    fields['X-Sentence-Count'] = String(text.length);
+  }
+  const response = await worker.fetch(new Request(origin + '/api/documents/' + route, {
+    method: 'POST', headers: fields
+  }), env);
+  assert.match(response.headers.get('Cache-Control'), /no-store/);
+  return response;
+}
+
+async function files(env, headers = alice) {
+  const response = await library(env, 'list', { headers });
+  assert.equal(response.status, 200);
+  return (await response.json()).files;
+}
+
+async function reopen(env, options) {
+  const response = await library(env, 'reopen', options);
+  assert.equal(response.status, 200);
+  return response.json();
+}
+
+test('file lists deduplicate PDFs by latest upload and keep names private to each account', async t => {
+  const { env } = await setup(t);
+  const other = Buffer.concat([pdf, Buffer.from('\n')]);
+  const name = '修订稿 100% + 结果.pdf';
+  await open(env, { headers: { 'X-File-Name': 'draft.pdf' } });
+  await open(env, { file: other });
+  await open(env, { headers: { 'X-File-Name': encodeURIComponent(name) } });
+  await open(env, { headers: { ...bob, 'X-File-Name': 'bob.pdf' } });
+  await reopen(env, { file: other });
+  const mine = await files(env);
+  assert.deepEqual(mine.map(f => f.hash), [hash(pdf), hash(other)]);
+  assert.equal(mine[0].name, name);
+  assert.equal(mine[0].bytes, pdf.length);
+  assert.ok(mine[0].uploadedAt >= mine[1].uploadedAt);
+  assert.match(mine[1].name, /\.pdf$/);
+  assert.deepEqual((await files(env, bob)).map(f => f.name), ['bob.pdf']);
+  const response = await library(env, 'file', { headers: bob });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('Content-Type'), 'application/pdf');
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), pdf);
+});
+
+test('the file list pages through all uploads in order', async t => {
+  const { env } = await setup(t);
+  const names = [];
+  for (let i = 0; i < 31; i++) {
+    const name = i + '.pdf';
+    names.unshift(name);
+    await open(env, { file: Buffer.concat([pdf, Buffer.from(String(i))]), headers: { 'X-File-Name': name } });
+  }
+  const first = await (await library(env, 'list')).json();
+  assert.equal(first.hasMore, true);
+  assert.deepEqual(first.files.map(f => f.name), names.slice(0, 30));
+  const page = offset => library(env, 'list', { headers: { ...alice, 'X-File-Offset': String(offset) } });
+  const last = await (await page(30)).json();
+  assert.equal(last.hasMore, false);
+  assert.deepEqual(last.files.map(f => f.name), names.slice(30));
+  assert.equal((await page(-1)).status, 400);
+});
+
+test('deletion during reopen revokes ownership even if another account re-uploads the PDF', async t => {
+  const { env } = await setup(t);
+  await open(env, { headers: { 'X-File-Name': 'alice.pdf' } });
+  const replacement = { head: async key => {
+    await env.PDFS.delete(key);
+    await env.DB.prepare('DELETE FROM documents WHERE hash = ?').bind(hash(pdf)).run();
+    await open(env, { headers: { ...bob, 'X-File-Name': 'bob.pdf' } });
+    return env.PDFS.head(key);
+  } };
+  const response = await library({ ...env, PDFS: replacement }, 'reopen');
+  assert.equal(response.status, 404);
+  assert.deepEqual(await files(env), []);
+  assert.equal((await library(env, 'file')).status, 404);
+  assert.equal(await env.DB.prepare('SELECT COUNT(*) AS n FROM document_names').first('n'), 1);
+  assert.deepEqual((await files(env, bob)).map(file => file.name), ['bob.pdf']);
+});
+
+test('library access requires the current account and a live, owned upload', async t => {
+  const { env, upstream } = await setup(t);
+  await open(env);
+  for (const route of ['list', 'file', 'reopen']) {
+    for (const headers of [{ 'X-LogicMap-User': 'alice' }, { Cookie: session('A') }, { ...alice, Cookie: session('B') }]) {
+      assert.equal((await library(env, route, { headers })).status, 401);
+    }
+    assert.equal((await library(env, route, { headers: { ...alice, Origin: 'https://other.invalid' } })).status, 403);
+  }
+  async function unavailable(headers) {
+    assert.deepEqual(await files(env, headers), []);
+    for (const route of ['file', 'reopen']) {
+      assert.equal((await library(env, route, { headers })).status, 404);
+    }
+  }
+  await unavailable(bob);
+  await env.DB.prepare('UPDATE visits SET user_id = NULL').run();
+  await unavailable(alice);
+  await open(env);
+  await env.PDFS.delete(hash(pdf) + '.pdf');
+  for (const route of ['file', 'reopen']) assert.equal((await library(env, route)).status, 404);
+  await open(env);
+  await env.DB.prepare('UPDATE documents SET deleting = 1').run();
+  await unavailable(alice);
+  assert.equal(upstream.mock.callCount(), 0);
+});
+
+test('an old file reopens with a fresh token, reuses compatible batches and allows continuation', async t => {
+  const { env, upstream } = await setup(t);
+  const { token } = await open(env);
+  assert.equal((await analyze(env, token)).status, 200);
+  await env.DB.prepare('UPDATE visits SET created_at = 1').run();
+  await env.DB.prepare('UPDATE activity SET created_at = 1').run();
+  assert.equal((await analyze(env, token, 12)).status, 403);
+  const partial = await reopen(env);
+  assert.notEqual(partial.token, token);
+  assert.equal(partial.completed, 12);
+  assert.equal((await analyze(env, partial.token, 12, sentences, session('B'))).status, 403);
+  assert.equal((await analyze(env, partial.token, 12)).status, 200);
+  const full = await reopen(env);
+  assert.equal(full.completed, 13);
+  assert.deepEqual(full.graph.edges.map(e => e.target), ['s2', 's13']);
+  assert.equal((await reopen(env, { text: sentences.slice(1) })).completed, 0);
+  await env.DB.prepare("UPDATE relation_batches SET version = 'old'").run();
+  assert.equal((await reopen(env)).completed, 0);
+  assert.equal(upstream.mock.callCount(), 2);
+  const usage = await worker.fetch(new Request(origin + '/api/auth/usage', {
+    headers: { Authorization: 'Bearer ' + 'C'.repeat(43) }
+  }), env);
+  const { imports, documents, analyzedBatches } = await usage.json();
+  assert.deepEqual({ imports, documents, analyzedBatches }, { imports: 0, documents: 0, analyzedBatches: 1 });
+});
+
 test('same PDF restores partial and complete graphs without re-billing for cached batches', async t => {
   const { env, upstream } = await setup(t);
   const first = await open(env);
@@ -209,6 +348,7 @@ test('invalid uploads and throttled requests leave storage empty', async t => {
   for (const headers of [
     { Origin: 'https://other.invalid' }, { 'X-Content-SHA256': '0'.repeat(64) },
     { 'X-Sentences-SHA256': 'invalid' }, { 'X-Sentence-Count': '0' },
+    { 'X-File-Name': 'invalid%.pdf' }, { 'X-File-Name': encodeURIComponent('../folder/file.pdf') },
     { 'Content-Length': String(50 * 1024 * 1024 + 1) }, { 'Content-Type': 'text/plain' }
   ]) {
     const result = await upload(env, { headers });

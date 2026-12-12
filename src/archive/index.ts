@@ -2,6 +2,7 @@ import type { D1Database, R2Bucket, RateLimit } from '@cloudflare/workers-types'
 import { analyzeSentences, DecisionsError, TAXONOMY_VERSION } from '../analysis/index.ts'
 import type { AnalysisResult, AnalysisSentence, Decide } from '../analysis/index.ts'
 import { RequestError } from '../request.ts'
+import { fileHash, fileName, ownedUpload, requireFile, unavailable } from './files.ts'
 import { BATCH_SIZE, fingerprint, hashText, sha256 } from './shared.ts'
 
 export interface ArchiveBindings {
@@ -30,6 +31,10 @@ interface Batch {
 
 function activity(db: D1Database, visit: Visit, kind: 'import' | 'restore' | 'analyze' | 'reuse' | 'error',
   start: number, count: number, status = 200) {
+  if (kind === 'restore') {
+    return db.prepare(`INSERT INTO activity (document_hash, visit_id, kind, start_index, sentence_count, status)
+      SELECT document_hash, id, 'restore', ?, ?, ? FROM visits WHERE id = ?`).bind(start, count, status, visit.id)
+  }
   return db.prepare(`INSERT INTO activity (document_hash, visit_id, kind, start_index, sentence_count, status)
     VALUES (?, ?, ?, ?, ?, ?)`).bind(visit.document_hash, visit.id, kind, start, count, status)
 }
@@ -83,44 +88,64 @@ async function savePdf({ DB: db, PDFS }: ArchiveBindings, hash: string, pdf: Arr
   }
 }
 
-export async function importDocument(request: Request, env: ArchiveBindings, userId: string) {
-  const headers = request.headers
-  const hash = headers.get('X-Content-SHA256') ?? ''
+function documentInfo(headers: Headers) {
+  const hash = fileHash(headers)
   const sentencesHash = headers.get('X-Sentences-SHA256') ?? ''
   const count = Number(headers.get('X-Sentence-Count'))
+  if (!digestPattern.test(sentencesHash) || !Number.isSafeInteger(count) || count < 1) {
+    throw new RequestError(400, '文档摘要或句子数量无效。')
+  }
+  return { id: crypto.randomUUID(), document_hash: hash, sentences_hash: sentencesHash, sentence_count: count }
+}
+
+export async function reopenDocument(request: Request, env: ArchiveBindings, userId: string) {
+  const visit = documentInfo(request.headers)
+  await requireFile(env.DB, userId, visit.document_hash)
+  if (!await env.PDFS.head(visit.document_hash + '.pdf')) throw unavailable()
+  return startVisit(env.DB, userId, visit, 'restore', null)
+}
+
+export async function importDocument(request: Request, env: ArchiveBindings, userId: string) {
+  const headers = request.headers
   if (headers.get('Content-Type') !== 'application/pdf' || headers.has('Content-Encoding')) {
     throw new RequestError(415, '请直接上传 PDF 文件。')
   }
-  if (!digestPattern.test(hash) || !digestPattern.test(sentencesHash) || !Number.isSafeInteger(count) || count < 1) {
-    throw new RequestError(400, '文档摘要或句子数量无效。')
-  }
+  const visit = documentInfo(headers)
+  const name = fileName(headers)
   const length = Number(headers.get('Content-Length'))
   if (!Number.isSafeInteger(length) || length < 1) throw new RequestError(411, '需要提供 PDF 文件长度。')
   if (length > maxPdfBytes) throw new RequestError(413, '请选择不超过 50 MiB 的 PDF 文件。')
   const limit = await env.UPLOAD_LIMIT.limit({ key: headers.get('CF-Connecting-IP') ?? 'local' })
   if (!limit.success) throw new RequestError(429, '导入过于频繁，请稍后重试。')
 
-  // Require possession of the file even for a hit. A hash alone cannot retrieve a graph.
+  // Only a verified upload grants access to the stored original.
   const pdf = await request.arrayBuffer()
   if (pdf.byteLength !== length || !new TextDecoder().decode(pdf.slice(0, 1024)).includes('%PDF-') ||
-      await sha256(pdf) !== hash) {
+      await sha256(pdf) !== visit.document_hash) {
     throw new RequestError(400, 'PDF 文件或文件摘要校验失败。')
   }
 
-  const db = env.DB
-  await savePdf(env, hash, pdf)
+  await savePdf(env, visit.document_hash, pdf)
+  return startVisit(env.DB, userId, visit, 'import', name)
+}
 
-  const visit: Visit = { id: crypto.randomUUID(), document_hash: hash, sentences_hash: sentencesHash, sentence_count: count }
+async function startVisit(db: D1Database, userId: string, visit: Visit, kind: 'import' | 'restore', name: string | null) {
+  const { document_hash: hash, sentences_hash: sentencesHash, sentence_count: count } = visit
   const token = crypto.randomUUID()
   const rows = await batches(db, visit).all<Batch>()
   const saved = restore(rows.results, count)
-  await db.batch([
+  // Recheck inside the write transaction in case the PDF was deleted and re-uploaded meanwhile.
+  const [created] = await db.batch([
     db.prepare(`INSERT INTO visits (id, token_hash, document_hash, sentences_hash, sentence_count, version, user_id)
-      SELECT ?, ?, hash, ?, ?, ?, ? FROM documents WHERE hash = ? AND deleting = 0`)
-      .bind(visit.id, await hashText(token), sentencesHash, count, version, userId, hash),
-    activity(db, visit, 'import', 0, count),
-    ...(saved.completed ? [activity(db, visit, 'restore', 0, saved.completed)] : []),
+      SELECT ?, ?, hash, ?, ?, ?, ? FROM documents WHERE hash = ? AND deleting = 0
+        AND (? = 'import' OR EXISTS (${ownedUpload}))`)
+      .bind(visit.id, await hashText(token), sentencesHash, count, version, userId, hash, kind, userId, hash),
+    ...(name ? [db.prepare(`INSERT INTO document_names (user_id, document_hash, name) VALUES (?, ?, ?)
+      ON CONFLICT(user_id, document_hash) DO UPDATE SET name = excluded.name`).bind(userId, hash, name)] : []),
+    ...(kind === 'import' ? [activity(db, visit, 'import', 0, count)] : []),
+    ...(kind === 'restore' || saved.completed ? [activity(db, visit, 'restore', 0, saved.completed)] : []),
   ])
+  if (!created.meta.changes) throw unavailable()
   return { token, ...saved }
 }
 
@@ -134,9 +159,9 @@ export async function analyzeDocument(request: Request, db: D1Database, userId: 
     FROM visits v JOIN documents d ON d.hash = v.document_hash
     WHERE token_hash = ? AND v.user_id = ? AND version = ? AND v.created_at > unixepoch() - 86400 AND d.deleting = 0`)
     .bind(await hashText(token), userId, version).first<Visit>()
-  if (!visit) throw new RequestError(403, '本次导入已失效，请重新导入 PDF。', 'document_access')
+  if (!visit) throw new RequestError(403, '本次文稿访问已过期或文件已移除。', 'document_access')
   if (sentences.length !== visit.sentence_count || await fingerprint(sentences) !== visit.sentences_hash) {
-    throw new RequestError(409, '句子与已存档的文稿不一致，请重新导入 PDF。', 'document_access')
+    throw new RequestError(409, '句子与已存档的文稿不一致。', 'document_access')
   }
 
   const lookup = batches(db, visit, start)
@@ -172,10 +197,11 @@ export async function analyzeDocument(request: Request, db: D1Database, userId: 
 export async function monthlyUsage(db: D1Database, userId: string, now = new Date()) {
   const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1))
   const from = start.getTime() / 1000
-  const row = await db.prepare(`SELECT COUNT(*) AS imports, COUNT(DISTINCT document_hash) AS documents,
+  const row = await db.prepare(`SELECT COUNT(*) AS imports, COUNT(DISTINCT v.document_hash) AS documents,
     (SELECT COUNT(*) FROM activity a JOIN visits v ON v.id = a.visit_id
       WHERE v.user_id = ? AND a.kind = 'analyze' AND a.created_at >= ?) AS analyzedBatches
-    FROM visits WHERE user_id = ? AND created_at >= ?`)
+    FROM visits v JOIN activity a ON a.visit_id = v.id AND a.kind = 'import'
+    WHERE v.user_id = ? AND v.created_at >= ?`)
     .bind(userId, from, userId, from).first<{ imports: number; documents: number; analyzedBatches: number }>()
   if (!row) throw new Error('用量查询失败。')
   return { period: { start: start.toISOString(), end: now.toISOString() }, ...row }
