@@ -49,3 +49,128 @@ test('preserves layout order and does not attach unmatched sentences to unrelate
   assert.equal(ranges.get(0)[0].id, 's2')
   assert.equal(ranges.get(1)[0].id, 's1')
 })
+
+test('keeps both column fragments across a footnote and spurious diagram headings', () => {
+  const md = [
+    '## Method', 'We combine the outputs of two separate', '*Corresponding author. Copyright © 2026.',
+    '### Encoder', 'Input', '### Projection', 'Output', 'Figure 1: Architecture. Arrows show data flow.',
+    'branches. Figure 1 shows the model.',
+  ].join('\n\n')
+  const { sentences, fragments } = segmentMarkdown(md)
+  assert.deepEqual(sentences.map(s => [s.text, s.section]), [
+    ['We combine the outputs of two separate branches.', 'Method'],
+    ['Figure 1 shows the model.', 'Method'],
+  ])
+  assert.deepEqual(fragments.get(1).slice(0, 2), [
+    { id: 's1', text: 'We combine the outputs of two separate' }, { id: 's1', text: 'branches.' },
+  ])
+})
+
+test('ignores chart scales and the running conference title without losing the original pages', () => {
+  const source = [
+    'We estimate the con-', 'Annual Conference on Learning (ACL-25)', '<!-- PAGE_BREAK -->',
+    '0.00 50 100 150', '0.25', '0.50', '0.75', 'Model A', 'Model B', 'Fig. 4. Calibration curves.',
+    'text. We train on', '<!-- PAGE_BREAK -->', 'ImageNet. It works.',
+  ].join('\n\n')
+  const { sentences, fragments } = segmentMarkdown(source)
+  assert.deepEqual(sentences.map(s => [s.text, s.page]), [
+    ['We estimate the context.', 1], ['We train on ImageNet.', 2], ['It works.', 3],
+  ])
+  assert.deepEqual(fragments.get(2), [{ id: 's1', text: 'text.' }, { id: 's2', text: 'We train on' }])
+})
+
+test('separates first-page metadata and list markers, skips back matter, resumes at an appendix', () => {
+  const md = [
+    '# An experiment', '(^1) Institute of Science, Example University Abstract We present a test.',
+    '## Results', 'Three observations:', '1. Results improved.', '2.', 'Performance held.', '3) Recall rose by 2.5%.',
+    '## Acknowledgments', 'We thank the reviewers.', '## References', 'A. Reader. 2024. A book.',
+    '<!-- PAGE_BREAK -->', 'B. Author. 2022.', '## Appendix A', 'Results are reproducible.',
+  ].join('\n\n')
+  assert.deepEqual(segmentMarkdown(md).sentences.map(s => [s.text, s.section]), [
+    ['We present a test.', 'Abstract'], ['Three observations:', 'Results'], ['Results improved.', 'Results'],
+    ['Performance held.', 'Results'], ['Recall rose by 2.5%.', 'Results'], ['Results are reproducible.', 'Appendix A'],
+  ])
+})
+
+test('keeps prose beside formulas, numeric results and table mentions without creating mathematical sections', () => {
+  const md = [
+    '## Evaluation', 'Define the input as x ∈ R. We compute the loss:',
+    'L(x) = 1 −', '2 ∑i x + y', '#### , (1)', 'where x is the weight.',
+    'F = Sum(x) (2) This reduces error.', 'Name A B C baseline 1.0 2.0 3.0 proposed 4.0 5.0 6.0',
+    'Table 1: Measured outcomes.', 'Table 1 shows gains of 1.1%, 2.2%, 3.3%, and 4.4%.',
+    'We cite Lee et al. The claim holds.',
+  ].join('\n\n')
+  const { sentences } = segmentMarkdown(md)
+  assert.deepEqual(sentences.map(s => s.text), [
+    'Define the input as x ∈ R.', 'We compute the loss:', 'where x is the weight.',
+    'This reduces error.', 'Table 1 shows gains of 1.1%, 2.2%, 3.3%, and 4.4%.',
+    'We cite Lee et al.', 'The claim holds.',
+  ])
+  assert.ok(sentences.every(s => s.section === 'Evaluation'))
+})
+
+test('keeps Chinese figure references and short prose, removes list markers and bibliography', () => {
+  const md = [
+    '## 方法', '我们根据', '<!-- PAGE_BREAK -->', '图1：模型示意图', '实验结果进行推断。图1展示了流程。',
+    '## 结果', '一、结果稳定。', '有效。', '## 参考文献', '张三，李四。研究方法。2023。',
+  ].join('\n\n')
+  assert.deepEqual(segmentMarkdown(md).sentences.map(s => s.text), [
+    '我们根据实验结果进行推断。', '图1展示了流程。', '结果稳定。', '有效。',
+  ])
+})
+
+test('does not truncate a paper at incidental front or back matter terms', () => {
+  const { sentences } = segmentMarkdown([
+    '## Acknowledgements', 'Anonymous funding.', '## Introduction', 'We report two studies.',
+    '## Abstract Reasoning', 'The university abstract submission system failed.',
+    'Corresponding authors differ systematically from first authors.', '## Results', 'Rates differed.',
+  ].join('\n\n'))
+  assert.deepEqual(sentences.map(s => s.text), [
+    'We report two studies.', 'The university abstract submission system failed.',
+    'Corresponding authors differ systematically from first authors.', 'Rates differed.',
+  ])
+  assert.equal(sentences[1].section, 'Abstract Reasoning')
+})
+
+test('protects short body text and headings before a diagram', () => {
+  const { sentences } = segmentMarkdown([
+    '## 方法', '我们比较了两组', '低剂量', '高剂量', '图1：试验', '并记录结果。',
+    '## Evaluation', 'Input', 'Model', 'Output', 'Figure 2: Pipeline.', 'We tested on',
+    'Input', 'Model', 'Output', 'Figure 3: Parameters.', 'ImageNet.',
+  ].join('\n\n'))
+  assert.deepEqual(sentences.map(s => [s.text, s.section]), [
+    ['我们比较了两组并记录结果。', '方法'], ['We tested on ImageNet.', 'Evaluation'],
+  ])
+})
+
+test('does not discard numeric findings, inline expressions, or non-margin numbers', () => {
+  const { sentences } = segmentMarkdown([
+    'N = 60 participants. The model can', 'generalize.',
+    'N = 100 (20) patients were excluded. Others remained.',
+    'The number of participants was', '12345', 'of whom 4970 were women.',
+  ].join('\n\n'))
+  assert.deepEqual(sentences.map(s => s.text), [
+    'N = 60 participants.', 'The model can generalize.', 'N = 100 (20) patients were excluded.',
+    'Others remained.', 'The number of participants was 12345 of whom 4970 were women.',
+  ])
+})
+
+test('keeps real headings through a long chart and skips fragmented and numbered equations', () => {
+  const md = [
+    '## Approach', 'Our network combines',
+    '### split', '### reshape', '### linear', 'Figure 1: Architecture.',
+    'two branches. Each emits features:', '{a, b} = Model(x)', 'Fi ∈ R', 'H 2 (i+1)', '× W 2 (i+1)', '×C (1)',
+    'C denotes the number of outputs.', 'The results show', '<!-- PAGE_BREAK -->',
+    'Time 0.00 None 2 4 6 8 10 12 14', ...Array.from({ length: 50 }, (_, i) => (i / 50).toFixed(2)),
+    'Model A', 'Model B', 'Figure 2: Results.', 'consistent gains.',
+    'Acc. Avg. Method A 0.54 0.62 0.85 Method B 0.62 0.65 0.87', 'Table 1: Results.',
+    '## References', 'A. Researcher. A study. 2026.',
+  ].join('\n\n')
+  const { sentences, fragments } = segmentMarkdown(md)
+  assert.deepEqual(sentences.map(s => s.text), [
+    'Our network combines two branches.', 'Each emits features:', 'C denotes the number of outputs.',
+    'The results show consistent gains.',
+  ])
+  assert.ok(sentences.every(s => s.section === 'Approach'))
+  assert.deepEqual(fragments.get(2), [{ id: 's4', text: 'consistent gains.' }])
+})
