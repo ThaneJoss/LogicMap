@@ -18,8 +18,11 @@ button:disabled { opacity: .48; cursor: default }
 .mast { background: var(--paper); border-bottom: 1px solid var(--line) }
 .bar { height: 64px; display: flex; align-items: center; justify-content: space-between }
 .brand { display: flex; align-items: center; gap: .68rem; font-size: 1.4rem; font-weight: 690; letter-spacing: -.045em }
-.directory { text-decoration: none; color: var(--steel); display: inline-flex; align-items: center; gap: .5rem; min-height: 44px; font-size: .94rem }
-.directory:hover { color: var(--brand) }
+.navigation { display: flex; align-items: center; gap: clamp(.8rem, 2vw, 1.7rem) }
+.navigation a, .navigation button { text-decoration: none; color: var(--steel); display: inline-flex; align-items: center; gap: .5rem; min-height: 44px; font-size: .94rem; border: none; padding: 0; background: none }
+.navigation a:hover, .navigation button:hover, #login, #account { color: var(--brand) }
+#user-name { color: var(--ink); max-width: 12rem; text-overflow: ellipsis; overflow: hidden; white-space: nowrap }
+#login-upload { text-decoration: none }
 .intro { display: grid; grid-template-columns: minmax(0, 1fr) minmax(390px, 1.1fr); gap: clamp(1.5rem, 4vw, 3rem); align-items: center; padding-block: clamp(24px, 3vw, 42px) }
 h1, h2, h3, h4, p { margin: 0 }
 .intro h1 { font-size: clamp(2rem, 3.4vw, 3rem); line-height: 1.2; letter-spacing: -.055em; font-weight: 690 }
@@ -89,10 +92,10 @@ h1, h2, h3, h4, p { margin: 0 }
 .context-link:hover { text-decoration: underline }
 .excerpt { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--steel) }
 .empty { color: var(--steel); font-size: .92rem; margin: .3rem 0 }
-#upload-status, #analysis-status { background: var(--pale); color: #29487d; padding: .8rem 1.1rem; overflow-wrap: anywhere }
-#upload-status { margin: 0 0 1rem; border-radius: 8px }
+#session-status, #upload-status, #analysis-status { background: var(--pale); color: #29487d; padding: .8rem 1.1rem; overflow-wrap: anywhere }
+#session-status, #upload-status { margin: 0 0 1rem; border-radius: 8px }
 #analysis-status { border-bottom: 1px solid var(--line) }
-#analysis-status.failure, #upload-status.failure { background: #fff2ed; color: #8b341f }
+#session-status.failure, #analysis-status.failure, #upload-status.failure { background: #fff2ed; color: #8b341f }
 .mobile-switch { display: none }
 dialog { padding: clamp(1.3rem, 3vw, 2rem); width: min(430px, calc(100% - 28px)); border: 1px solid var(--line); border-radius: 14px; color: var(--ink); box-shadow: 0 24px 90px #1822303b }
 dialog::backdrop { background: #15233d75 }
@@ -115,9 +118,16 @@ dialog input { width: 100%; border: 1px solid #a7b4c4; border-radius: 7px; paddi
   .deskbar { padding: .8rem .9rem }
   .panelbar { padding-inline: .9rem }
 }
+@media (max-width: 660px) {
+  .directory span, #user-name { display: none }
+  .navigation a, .navigation button { min-width: 32px; justify-content: center }
+}
 @media (max-width: 420px) {
+  .brand { font-size: 1.17rem; gap: .38rem }
+  .brand img { width: 30px; height: 30px }
+  .navigation { gap: .55rem }
   .drop { gap: .65rem }
-  .drop-text, #upload { flex-basis: 100% }
+  .drop-text, #upload, #login-upload { flex-basis: 100% }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0s !important }

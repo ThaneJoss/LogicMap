@@ -1,21 +1,23 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import test from 'node:test';
 import { Miniflare } from 'miniflare';
 import config from '../cloudflare.config.ts';
 import { fingerprint } from '../src/archive/shared.ts';
 import worker from '../src/worker.ts';
+import { LOGIN, origin, session } from './identity-fixture.mjs';
 
-const origin = 'https://logicmap.invalid';
 const pdf = readFileSync(new URL('../src/ui/example.pdf', import.meta.url));
-const migration = readFileSync(new URL('../migrations/0001_archive.sql', import.meta.url), 'utf8');
+const directory = new URL('../migrations/', import.meta.url);
+const migration = readdirSync(directory).filter(name => name.endsWith('.sql')).sort()
+  .map(name => readFileSync(new URL(name, directory), 'utf8')).join('\n');
 const hash = data => createHash('sha256').update(data).digest('hex');
 const sentences = Array.from({ length: 13 }, (_, i) => ({
   id: 's' + (i + 1), text: 'Private sentence ' + i + '.', page: 1, section: 'Private heading'
 }));
 
-// Call the actual Worker with isolated local Cloudflare bindings. Only inference and rate limiting are stubbed.
+// Call the actual Worker with isolated local Cloudflare bindings. Login, inference and rate limiting use local fixtures.
 async function setup(t) {
   const { name, compatibilityDate, env: { DB, PDFS } } = config({ mode: 'test', isPreview: false }).worker;
   const manifest = { mainModule: 'test.mjs', modules: { 'test.mjs': { type: 'esm', contents: 'export default {}' } } };
@@ -23,6 +25,7 @@ async function setup(t) {
   t.after(() => mf.dispose());
   const env = await mf.getBindings();
   await env.DB.batch(migration.split(';').filter(s => s.trim()).map(s => env.DB.prepare(s)));
+  env.LOGIN = LOGIN;
   env.UPLOAD_LIMIT = { limit: async () => ({ success: true }) };
   const upstream = t.mock.method(globalThis, 'fetch', async (_url, init) => {
     const answers = JSON.parse(init.body).questions.map(({ name }) => ({
@@ -38,7 +41,7 @@ async function upload(env, { file = pdf, text = sentences, headers = {} } = {}) 
   return worker.fetch(new Request(origin + '/api/documents', {
     method: 'POST', body: file,
     headers: {
-      Origin: origin, 'Content-Type': 'application/pdf', 'Content-Length': String(file.length),
+      Origin: origin, Cookie: session('A'), 'Content-Type': 'application/pdf', 'Content-Length': String(file.length),
       'X-Content-SHA256': hash(file), 'X-Sentences-SHA256': await fingerprint(text),
       'X-Sentence-Count': String(text.length), 'CF-Connecting-IP': '192.0.2.121', 'User-Agent': 'private-browser', ...headers
     }
@@ -54,10 +57,10 @@ async function open(env, options) {
   return data;
 }
 
-function analyze(env, token, start = 0, text = sentences) {
+function analyze(env, token, start = 0, text = sentences, cookie = session('A')) {
   return worker.fetch(new Request(origin + '/api/analyze', {
     method: 'POST',
-    headers: { Origin: origin, 'Content-Type': 'application/json', Authorization: 'Bearer test-secret', 'X-Document-Token': token },
+    headers: { Origin: origin, Cookie: cookie, 'Content-Type': 'application/json', Authorization: 'Bearer test-secret', 'X-Document-Token': token },
     body: JSON.stringify({ sentences: text, start, count: Math.min(12, text.length - start) })
   }), env);
 }
@@ -169,4 +172,52 @@ test('a failed R2 write records no completed import and releases the lease for r
   await open(env);
   assert.equal((await env.PDFS.list()).objects.length, 1);
   assert.equal(await env.DB.prepare('SELECT COUNT(*) AS n FROM visits').first('n'), 1);
+});
+
+test('only a signed-in reader can archive or analyze, and the visit belongs to that account', async t => {
+  const { env, upstream } = await setup(t);
+  for (const headers of [{ Cookie: '' }, { Cookie: session('C') }, { 'X-LogicMap-User': 'bob' }]) {
+    const rejected = await upload(env, { headers });
+    assert.equal(rejected.status, 401);
+    assert.equal((await rejected.json()).code, 'login_required');
+  }
+  assert.equal((await env.PDFS.list()).objects.length, 0);
+  const { token } = await open(env);
+  assert.equal((await analyze(env, token, 0, sentences, '')).status, 401);
+  assert.equal((await analyze(env, token, 0, sentences, session('B'))).status, 403);
+  // Historical anonymous visits cannot be taken over by signing in.
+  await env.DB.prepare('UPDATE visits SET user_id = NULL').run();
+  assert.equal((await analyze(env, token)).status, 403);
+  assert.equal(upstream.mock.callCount(), 0);
+  const offline = { ...env, LOGIN: { fetch: async () => new Response(null, { status: 503 }) } };
+  assert.equal((await upload(offline)).status, 503);
+  assert.equal(await env.DB.prepare('SELECT COUNT(*) AS n FROM visits').first('n'), 1);
+});
+
+test('monthly account usage counts only owned visits and newly analyzed batches', async t => {
+  const { env } = await setup(t);
+  const query = letter => worker.fetch(new Request(origin + '/api/auth/usage?user_id=bob', {
+    headers: { Authorization: 'Bearer ' + letter.repeat(43) }
+  }), env);
+  assert.equal((await query('A')).status, 401);
+  assert.equal((await query('B')).status, 401);
+  await open(env);
+  await env.DB.prepare('UPDATE visits SET created_at = 1').run();
+  const { token } = await open(env);
+  assert.equal((await analyze(env, token)).status, 200);
+  assert.equal((await analyze(env, token)).status, 200);
+  await open(env);
+  const bob = await open(env, { headers: { Cookie: session('B') } });
+  assert.equal(bob.completed, 12);
+  for (const [letter, totals] of [
+    ['C', { imports: 2, documents: 1, analyzedBatches: 1 }],
+    ['D', { imports: 1, documents: 1, analyzedBatches: 0 }]
+  ]) {
+    const response = await query(letter);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    const { period, ...stats } = await response.json();
+    assert.match(period.start, /^\d{4}-\d\d-01T00:00:00.000Z$/);
+    assert.deepEqual(stats, totals);
+  }
 });

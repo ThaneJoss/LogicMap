@@ -83,7 +83,7 @@ async function savePdf({ DB: db, PDFS }: ArchiveBindings, hash: string, pdf: Arr
   }
 }
 
-export async function importDocument(request: Request, env: ArchiveBindings) {
+export async function importDocument(request: Request, env: ArchiveBindings, userId: string) {
   const headers = request.headers
   const hash = headers.get('X-Content-SHA256') ?? ''
   const sentencesHash = headers.get('X-Sentences-SHA256') ?? ''
@@ -115,16 +115,16 @@ export async function importDocument(request: Request, env: ArchiveBindings) {
   const rows = await batches(db, visit).all<Batch>()
   const saved = restore(rows.results, count)
   await db.batch([
-    db.prepare(`INSERT INTO visits (id, token_hash, document_hash, sentences_hash, sentence_count, version)
-      SELECT ?, ?, hash, ?, ?, ? FROM documents WHERE hash = ? AND deleting = 0`)
-      .bind(visit.id, await hashText(token), sentencesHash, count, version, hash),
+    db.prepare(`INSERT INTO visits (id, token_hash, document_hash, sentences_hash, sentence_count, version, user_id)
+      SELECT ?, ?, hash, ?, ?, ?, ? FROM documents WHERE hash = ? AND deleting = 0`)
+      .bind(visit.id, await hashText(token), sentencesHash, count, version, userId, hash),
     activity(db, visit, 'import', 0, count),
     ...(saved.completed ? [activity(db, visit, 'restore', 0, saved.completed)] : []),
   ])
   return { token, ...saved }
 }
 
-export async function analyzeDocument(request: Request, db: D1Database, key: string,
+export async function analyzeDocument(request: Request, db: D1Database, userId: string, key: string,
   { sentences, start, count }: { sentences: AnalysisSentence[]; start: number; count: number }) {
   if (start % BATCH_SIZE || count !== Math.min(BATCH_SIZE, sentences.length - start)) {
     throw new RequestError(400, '分析批次与文稿范围不符。')
@@ -132,8 +132,8 @@ export async function analyzeDocument(request: Request, db: D1Database, key: str
   const token = request.headers.get('X-Document-Token')
   const visit = token && token.length === 36 && await db.prepare(`SELECT v.id, document_hash, sentences_hash, sentence_count
     FROM visits v JOIN documents d ON d.hash = v.document_hash
-    WHERE token_hash = ? AND version = ? AND v.created_at > unixepoch() - 86400 AND d.deleting = 0`)
-    .bind(await hashText(token), version).first<Visit>()
+    WHERE token_hash = ? AND v.user_id = ? AND version = ? AND v.created_at > unixepoch() - 86400 AND d.deleting = 0`)
+    .bind(await hashText(token), userId, version).first<Visit>()
   if (!visit) throw new RequestError(403, '本次导入已失效，请重新导入 PDF。', 'document_access')
   if (sentences.length !== visit.sentence_count || await fingerprint(sentences) !== visit.sentences_hash) {
     throw new RequestError(409, '句子与已存档的文稿不一致，请重新导入 PDF。', 'document_access')
@@ -166,4 +166,17 @@ export async function analyzeDocument(request: Request, db: D1Database, key: str
     lookup,
   ])
   return JSON.parse(stored.results[0].graph) as AnalysisResult
+}
+
+// Only the account center receives these totals. No filenames, content or hashes.
+export async function monthlyUsage(db: D1Database, userId: string, now = new Date()) {
+  const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1))
+  const from = start.getTime() / 1000
+  const row = await db.prepare(`SELECT COUNT(*) AS imports, COUNT(DISTINCT document_hash) AS documents,
+    (SELECT COUNT(*) FROM activity a JOIN visits v ON v.id = a.visit_id
+      WHERE v.user_id = ? AND a.kind = 'analyze' AND a.created_at >= ?) AS analyzedBatches
+    FROM visits WHERE user_id = ? AND created_at >= ?`)
+    .bind(userId, from, userId, from).first<{ imports: number; documents: number; analyzedBatches: number }>()
+  if (!row) throw new Error('用量查询失败。')
+  return { period: { start: start.toISOString(), end: now.toISOString() }, ...row }
 }
