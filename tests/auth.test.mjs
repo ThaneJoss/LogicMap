@@ -176,3 +176,44 @@ test('usage accepts just the account bearer with usage:read on the registered en
   assert.equal(await readSession(new Request(url, { headers: { Cookie: access } }), env), null);
   await assert.rejects(readUsageAccount(request, provider(() => new Response(null, { status: 500 }))));
 });
+
+test('personal key status is limited to the signed-in user and exposes only its state', async () => {
+  const calls = [];
+  const headers = { 'X-LogicMap-User': user.sub };
+  let status;
+  const env = {
+    ...provider(() => Response.json(user)),
+    DECISIONS: { fetch: async (url, init) => {
+      calls.push([url, init]);
+      return status;
+    } }
+  };
+  for (const [cookie, expected] of [['', user.sub], [access, 'other'], [access, '']]) {
+    const result = await auth('analysis-key', env, cookie, { headers: { 'X-LogicMap-User': expected } });
+    assert.equal(result.status, 401);
+  }
+  assert.equal((await auth('analysis-key?id=other', env, access, { headers })).status, 404);
+  assert.equal((await auth('analysis-key', env, access, { headers: { ...headers, Authorization: 'Bearer ignored' } })).status, 404);
+  assert.equal(calls.length, 0);
+  for (const state of ['missing', 'active', 'exhausted', 'invalid', 'blocked']) {
+    status = Response.json({ state, last4: 'xxxx', version: 'private' });
+    const response = await auth('analysis-key', env, access, { headers });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await response.json(), { state });
+  }
+  assert.equal(calls.length, 5);
+  for (const [url, options] of calls) {
+    assert.equal(url, 'https://account.thanejoss.com/internal/logicmap/key-status');
+    assert.equal(options.redirect, 'manual');
+    assert.equal(options.method, 'GET');
+    assert.deepEqual(options.headers, { Authorization: 'Bearer ' + token });
+  }
+  for (const unavailable of [Response.json({ state: 'unknown' }), new Response('private', { status: 502 }),
+    new Response('private', { status: 401 }), new Response('malformed')]) {
+    status = unavailable;
+    const result = await auth('analysis-key', env, access, { headers });
+    assert.equal(result.status, unavailable.status === 401 ? 401 : 503);
+    assert.doesNotMatch(await result.text(), /private|unknown|malformed/);
+  }
+});

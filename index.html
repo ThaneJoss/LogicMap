@@ -44,11 +44,13 @@
           <div class="desk-actions">
             <button type="button" id="demo" class="plain" hidden>返回示例</button>
             <button type="button" id="retry-archive" class="primary" hidden>重试存档</button>
+            <button type="button" id="retry-key" class="plain" aria-describedby="key-status" hidden>重新检查密钥</button>
+            <a id="recharge" class="primary" href="https://account.thanejoss.com/recharge" target="_blank" rel="noopener noreferrer" aria-describedby="analysis-info" hidden>前往账户中心充值</a>
             <button type="button" id="analyze" class="primary" aria-describedby="analysis-info" hidden>分析句间关系</button>
             <button type="button" id="stop" class="plain" hidden>停止分析</button>
           </div>
         </div>
-        <p id="analysis-info" hidden>分析使用账户中心的默认密钥，费用计入对应项目。每批分析都会将论文中提取的全部句子提交给本站。本站将候选句和上下文发送给 OpenAI 并保存分析结果。</p>
+        <p id="analysis-info" hidden><strong id="key-status" role="status"></strong>新分析只使用你在账户中心提供的 OpenAI API 密钥，费用计入你的项目。每批分析时，本站接收论文中提取的全部句子，将候选句和上下文发送给 OpenAI 并保存结果。</p>
         <div id="analysis-status" role="status" hidden></div>
         <div class="mobile-switch" aria-label="切换阅读面板">
           <button type="button" id="tab-paper" aria-pressed="true">文稿原文</button>

@@ -80,6 +80,9 @@ export async function handleAuth(request: Request, env: AuthBindings): Promise<R
         const user = await readSession(request, env);
         return Response.json(user ? { user } : null, { headers: securityHeaders });
       }
+      case 'GET /api/auth/analysis-key':
+        if (url.search || request.headers.has('Authorization')) return missing();
+        return await personalKeyStatus(request, env);
       case 'POST /api/auth/sign-out':
         return await logout(request, env);
       default:
@@ -89,6 +92,25 @@ export async function handleAuth(request: Request, env: AuthBindings): Promise<R
     if (route === 'GET /api/auth/callback') return retry(503);
     return Response.json({ error: '登录服务暂时不可用，请稍后重试。' }, { status: 503, headers: securityHeaders });
   }
+}
+
+async function personalKeyStatus(request: Request, env: AuthBindings) {
+  const expired = () => Response.json({ error: '请重新登录。', code: 'login_required' }, { status: 401, headers: securityHeaders });
+  const session = await verifiedSession(request, env);
+  if (!session || request.headers.get('X-LogicMap-User') !== session.user.id) return expired();
+
+  // Do not forward the browser's user ID. The account service independently verifies the session.
+  const response = await env.DECISIONS.fetch('https://account.thanejoss.com/internal/logicmap/key-status', {
+    method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(6000),
+    headers: { Authorization: 'Bearer ' + session.token }
+  });
+  if (response.status === 401) return expired();
+  const data: unknown = response.ok ? await response.json() : null;
+  if (!record(data) || typeof data.state !== 'string' ||
+      !['active', 'missing', 'exhausted', 'invalid', 'blocked'].includes(data.state)) {
+    return Response.json({ error: '暂时无法确认个人密钥状态。' }, { status: 503, headers: securityHeaders });
+  }
+  return Response.json({ state: data.state }, { headers: securityHeaders });
 }
 
 function base64url(bytes: Uint8Array) {

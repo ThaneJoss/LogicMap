@@ -22,7 +22,7 @@ button:disabled { opacity: .48; cursor: default }
 .navigation a, .navigation button { text-decoration: none; color: var(--steel); display: inline-flex; align-items: center; gap: .5rem; min-height: 44px; font-size: .94rem; border: none; padding: 0; background: none }
 .navigation a:hover, .navigation button:hover, #login, #account { color: var(--brand) }
 #user-name { color: var(--ink); max-width: 12rem; text-overflow: ellipsis; overflow: hidden; white-space: nowrap }
-#login-upload { text-decoration: none }
+#login-upload, #recharge { text-decoration: none }
 .intro { display: grid; grid-template-columns: minmax(0, 1fr) minmax(390px, 1.1fr); gap: clamp(1.5rem, 4vw, 3rem); align-items: center; padding-block: clamp(24px, 3vw, 42px) }
 h1, h2, h3, h4, p { margin: 0 }
 .intro h1 { font-size: clamp(2rem, 3.4vw, 3rem); line-height: 1.2; letter-spacing: -.055em; font-weight: 690 }
@@ -50,7 +50,7 @@ h1, h2, h3, h4, p { margin: 0 }
 .file-mark::before, .file-mark::after { content: ''; position: absolute; left: 3px; height: 1px; width: 7px; background: #526885; bottom: 6px }
 .file-mark::after { bottom: 3px; width: 5px }
 .desk-actions { flex-wrap: wrap }
-.desk-actions button { min-height: 36px; font-size: .9rem }
+.desk-actions button, .desk-actions a { min-height: 36px; font-size: .9rem }
 .panels { display: grid; grid-template-columns: minmax(0, 1.22fr) minmax(0, 1fr); min-height: 560px; height: min(81vh, 940px) }
 .source-panel, .map-panel { min-width: 0; min-height: 0; display: flex; flex-direction: column }
 .source-panel { border-right: 1px solid var(--line) }
@@ -96,7 +96,7 @@ h1, h2, h3, h4, p { margin: 0 }
 #session-status, #upload-status { margin: 0 0 1rem; border-radius: 8px }
 #analysis-status, #analysis-info { border-bottom: 1px solid var(--line) }
 #analysis-info { color: var(--steel); padding: .8rem 1.1rem }
-#recharge { display: inline-block; color: var(--brand); text-underline-offset: .2em; font-weight: 580 }
+#key-status { display: block; color: var(--ink) }
 #session-status.failure, #analysis-status.failure, #upload-status.failure { background: #fff2ed; color: #8b341f }
 .mobile-switch { display: none }
 @media (max-width: 820px) {
