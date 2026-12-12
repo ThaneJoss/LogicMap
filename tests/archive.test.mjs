@@ -17,6 +17,11 @@ const sentences = Array.from({ length: 13 }, (_, i) => ({
   id: 's' + (i + 1), text: 'Private sentence ' + i + '.', page: 1, section: 'Private heading'
 }));
 
+test('analysis uses the private account entry point', () => {
+  const { DECISIONS } = config({ mode: 'production', isPreview: false }).worker.env;
+  assert.deepEqual(DECISIONS, { type: 'worker', worker: 'account', exportName: 'LogicMapDecisions' });
+});
+
 // Call the actual Worker with isolated local Cloudflare bindings. Login, inference and rate limiting use local fixtures.
 async function setup(t) {
   const { name, compatibilityDate, env: { DB, PDFS } } = config({ mode: 'test', isPreview: false }).worker;
@@ -27,18 +32,19 @@ async function setup(t) {
   await env.DB.batch(migration.split(';').filter(s => s.trim()).map(s => env.DB.prepare(s)));
   env.LOGIN = LOGIN;
   env.UPLOAD_LIMIT = { limit: async () => ({ success: true }) };
-  const upstream = t.mock.method(globalThis, 'fetch', async (_url, init) => {
+  const upstream = t.mock.fn(async (_url, init) => {
     const answers = JSON.parse(init.body).questions.map(({ name }) => ({
       name, type: 'choice', confidence: .97,
       choice: name.startsWith('role_') ? 'dependent' : ['pair_0_1', 'pair_11_12'].includes(name) ? 'example' : 'none'
     }));
     return Response.json({ answers });
   });
+  env.DECISIONS = { fetch: upstream };
   return { env, upstream };
 }
 
-async function upload(env, { file = pdf, text = sentences, headers = {} } = {}) {
-  return worker.fetch(new Request(origin + '/api/documents', {
+async function upload(env, { file = pdf, text = sentences, headers = {}, query = '' } = {}) {
+  return worker.fetch(new Request(origin + '/api/documents' + query, {
     method: 'POST', body: file,
     headers: {
       Origin: origin, Cookie: session('A'), 'Content-Type': 'application/pdf', 'Content-Length': String(file.length),
@@ -60,7 +66,7 @@ async function open(env, options) {
 function analyze(env, token, start = 0, text = sentences, cookie = session('A')) {
   return worker.fetch(new Request(origin + '/api/analyze', {
     method: 'POST',
-    headers: { Origin: origin, Cookie: cookie, 'Content-Type': 'application/json', Authorization: 'Bearer test-secret', 'X-Document-Token': token },
+    headers: { Origin: origin, Cookie: cookie, 'Content-Type': 'application/json', 'X-Document-Token': token, 'User-Agent': 'private-browser' },
     body: JSON.stringify({ sentences: text, start, count: Math.min(12, text.length - start) })
   }), env);
 }
@@ -69,7 +75,28 @@ test('same PDF restores partial and complete graphs without re-billing for cache
   const { env, upstream } = await setup(t);
   const first = await open(env);
   assert.equal(first.completed, 0);
+  assert.equal(upstream.mock.callCount(), 0);
   assert.equal((await analyze(env, first.token)).status, 200);
+  assert.equal(upstream.mock.callCount(), 1);
+  const [url, init] = upstream.mock.calls[0].arguments;
+  assert.equal(url, 'https://account.thanejoss.com/internal/logicmap/decisions');
+  assert.equal(init.method, 'POST');
+  assert.equal(init.redirect, 'manual');
+  assert.ok(init.signal instanceof AbortSignal);
+  assert.deepEqual(Object.fromEntries(new Headers(init.headers)), {
+    authorization: 'Bearer ' + 'A'.repeat(43), 'content-type': 'application/json'
+  });
+  const body = JSON.parse(init.body);
+  assert.deepEqual(Object.keys(body).sort(), ['input', 'model', 'questions']);
+  assert.equal(body.model, 'gpt-6-luna');
+  assert.deepEqual(body.input.map(item => item.role), ['developer', 'user']);
+  assert.deepEqual(JSON.parse(body.input[1].content)[0], {
+    id: 'S1', section: 'Private heading', text: 'Private sentence 0.'
+  });
+  assert.ok(body.questions.some(q => q.name === 'pair_0_1' && q.type === 'choice'));
+  for (const sensitive of [first.token, 'A'.repeat(43), 'private-browser']) {
+    assert.ok(!init.body.includes(sensitive));
+  }
 
   const partial = await open(env);
   assert.notEqual(partial.token, first.token);
@@ -94,7 +121,7 @@ test('same PDF restores partial and complete graphs without re-billing for cache
   assert.equal(new Set(logs.map(row => row.visit_id)).size, 3);
   const stored = JSON.stringify(await Promise.all(['activity', 'visits', 'documents', 'relation_batches'].map(table =>
     env.DB.prepare('SELECT * FROM ' + table).all())));
-  for (const value of [first.token, partial.token, full.token, 'test-secret', 'Private sentence', 'Private heading', '192.0.2.121', 'private-browser']) {
+  for (const value of [first.token, partial.token, full.token, 'A'.repeat(43), 'Private sentence', 'Private heading', '192.0.2.121', 'private-browser']) {
     assert.ok(!stored.includes(value));
   }
 });
@@ -130,17 +157,51 @@ test('an existing archive requires the original bytes and a live import token', 
   assert.equal(upstream.mock.callCount(), 0);
 });
 
-test('a failed analysis leaves no cache entry and can be retried', async t => {
+test('proxy errors are sanitized, logged by status, and retried only by an explicit request', async t => {
   const { env, upstream } = await setup(t);
-  upstream.mock.mockImplementationOnce(async () => new Response('private upstream error', { status: 500 }));
   const { token } = await open(env);
-  assert.equal((await analyze(env, token)).status, 502);
-  assert.equal((await open(env)).completed, 0);
-  const error = await env.DB.prepare("SELECT * FROM activity WHERE kind = 'error'").first();
-  assert.equal(error.status, 502);
-  assert.doesNotMatch(JSON.stringify(error), /private upstream error/);
+  for (const [failure, expectedStatus, expectedCode] of [
+    [Response.json({ code: 'key_missing', error: '不能回显的错误' }, { status: 409 }), 409, 'key_missing'],
+    [Response.json({ code: 'unknown_private_code', error: '不能回显的错误' }, { status: 500 }), 502, 'upstream_error'],
+    [new Response('不能回显的错误', { status: 500 }), 502, 'upstream_error']
+  ]) {
+    const calls = upstream.mock.callCount();
+    upstream.mock.mockImplementationOnce(async () => failure);
+    const response = await analyze(env, token);
+    assert.equal(response.status, expectedStatus);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    const result = await response.json();
+    assert.deepEqual(Object.keys(result).sort(), ['code', 'error']);
+    assert.equal(result.code, expectedCode);
+    assert.match(result.error, /\p{Script=Han}/u);
+    assert.doesNotMatch(result.error, /不能回显的错误|unknown_private_code/);
+    if (expectedCode === 'key_missing') assert.match(result.error, /账户中心/);
+    assert.equal(upstream.mock.callCount(), calls + 1);
+    assert.equal((await open(env)).completed, 0);
+    assert.equal(await env.DB.prepare('SELECT COUNT(*) AS n FROM relation_batches').first('n'), 0);
+  }
+  const errors = (await env.DB.prepare("SELECT * FROM activity WHERE kind = 'error' ORDER BY id").all()).results;
+  assert.deepEqual(errors.map(row => row.status), [409, 502, 502]);
+  assert.doesNotMatch(JSON.stringify(errors), /不能回显的错误|unknown_private_code|A{43}/);
   assert.equal((await analyze(env, token)).status, 200);
+  assert.equal(upstream.mock.callCount(), 4);
   assert.equal((await open(env)).completed, 12);
+});
+
+test('document imports reject caller credentials and query parameters before storage', async t => {
+  const { env, upstream } = await setup(t);
+  for (const options of [
+    { headers: { Authorization: 'Bearer caller-key' } },
+    { headers: { 'X-Api-Key': 'caller-key' } },
+    { query: '?key=caller-key' }, { query: '?other=value' }
+  ]) {
+    const response = await upload(env, options);
+    assert.equal(response.status, 400);
+    assert.doesNotMatch(await response.text(), /caller-key/);
+  }
+  assert.equal(upstream.mock.callCount(), 0);
+  assert.equal((await env.PDFS.list()).objects.length, 0);
+  assert.equal(await env.DB.prepare('SELECT COUNT(*) AS n FROM visits').first('n'), 0);
 });
 
 test('invalid uploads and throttled requests leave storage empty', async t => {
@@ -195,7 +256,7 @@ test('only a signed-in reader can archive or analyze, and the visit belongs to t
 });
 
 test('monthly account usage counts only owned visits and newly analyzed batches', async t => {
-  const { env } = await setup(t);
+  const { env, upstream } = await setup(t);
   const query = letter => worker.fetch(new Request(origin + '/api/auth/usage?user_id=bob', {
     headers: { Authorization: 'Bearer ' + letter.repeat(43) }
   }), env);
@@ -209,6 +270,8 @@ test('monthly account usage counts only owned visits and newly analyzed batches'
   await open(env);
   const bob = await open(env, { headers: { Cookie: session('B') } });
   assert.equal(bob.completed, 12);
+  assert.equal((await analyze(env, bob.token, 0, sentences, session('B'))).status, 200);
+  assert.equal(upstream.mock.callCount(), 1);
   for (const [letter, totals] of [
     ['C', { imports: 2, documents: 1, analyzedBatches: 1 }],
     ['D', { imports: 1, documents: 1, analyzedBatches: 0 }]
@@ -220,4 +283,11 @@ test('monthly account usage counts only owned visits and newly analyzed batches'
     assert.match(period.start, /^\d{4}-\d\d-01T00:00:00.000Z$/);
     assert.deepEqual(stats, totals);
   }
+  // A cached first batch does not authorize use of the first reader's account
+  // for a different reader's uncached continuation.
+  assert.equal((await analyze(env, bob.token, 12, sentences, session('B'))).status, 200);
+  assert.equal(upstream.mock.callCount(), 2);
+  const [, init] = upstream.mock.calls[1].arguments;
+  assert.equal(new Headers(init.headers).get('Authorization'), 'Bearer ' + 'B'.repeat(43));
+  assert.equal((await (await query('D')).json()).analyzedBatches, 1);
 });

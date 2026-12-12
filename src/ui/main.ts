@@ -1,7 +1,7 @@
 import './style.css'
 import { BATCH_SIZE } from '../archive/shared'
 import type { PaperPdf, PdfView } from '../pdf'
-import { analyzeBatch, archiveDocument, DocumentAccessError, getSession, LoginRequiredError, signOut } from './client'
+import { AccountKeyError, analyzeBatch, archiveDocument, DocumentAccessError, getSession, LoginRequiredError, signOut } from './client'
 import type { User } from './client'
 import { annotateExample, exampleFile } from './example'
 import { element, emptyGraph } from './model'
@@ -16,8 +16,6 @@ function byId<T extends HTMLElement>(id: string): T {
 }
 const reader = byId('reader')
 const input = byId<HTMLInputElement>('file')
-const dialog = byId<HTMLDialogElement>('key-dialog')
-const secretInput = byId<HTMLInputElement>('key')
 const analyzeButton = byId<HTMLButtonElement>('analyze')
 const retryButton = byId<HTMLButtonElement>('retry-archive')
 const demoButton = byId<HTMLButtonElement>('demo')
@@ -66,8 +64,7 @@ function clearWorkspace() {
   pendingArchive?.abort()
   analysis?.abort()
   pendingDocument = pendingArchive = analysis = null
-  input.value = secretInput.value = ''
-  if (dialog.open) dialog.close()
+  input.value = ''
   paper?.destroy()
   paper = view = tree = original = documentToken = selected = null
   graph = emptyGraph()
@@ -170,13 +167,8 @@ function actions() {
   analyzeButton.hidden = !documentToken || !!analysis || !total || completed >= total
   analyzeButton.disabled = !!pendingDocument
   analyzeButton.textContent = completed ? '继续分析' : '分析句间关系'
+  byId('analysis-info').hidden = analyzeButton.hidden && !analysis
   byId('stop').hidden = !analysis
-}
-function openKeyDialog() {
-  if (!user || !paper || !documentToken || pendingDocument || analysis || completed >= paper.sentences.length) return
-  secretInput.value = ''
-  dialog.showModal()
-  secretInput.focus()
 }
 function stopAnalysis() {
   if (!analysis) return
@@ -200,7 +192,6 @@ async function loadDocument(file?: File) {
     notice('analysis-status', '存档已中断，暂时只能阅读本地文稿。请重试存档。', true)
   }
   stopAnalysis()
-  if (dialog.open) dialog.close()
   const loading = new AbortController()
   pendingDocument = loading
   notice('upload-status', file ? '正在本地读取 PDF 并定位句子…' : '正在打开交互示例…')
@@ -287,7 +278,7 @@ async function saveDocument() {
   }
 }
 
-async function runAnalysis(key: string) {
+async function runAnalysis() {
   if (!user || !paper || !documentToken || analysis || pendingDocument || completed >= paper.sentences.length) return
   const owner = user.id
   const controller = new AbortController()
@@ -300,7 +291,7 @@ async function runAnalysis(key: string) {
     while (completed < sentences.length) {
       const count = Math.min(BATCH_SIZE, sentences.length - completed)
       notice('analysis-status', '正在分析第 ' + (completed + 1) + '–' + (completed + count) + ' 句，共 ' + sentences.length + ' 句。')
-      const result = await analyzeBatch(owner, sentences, completed, count, token, key, controller.signal)
+      const result = await analyzeBatch(owner, sentences, completed, count, token, controller.signal)
       if (controller.signal.aborted) return
       graph.edges.push(...result.edges)
       graph.roots.push(...result.roots)
@@ -315,9 +306,16 @@ async function runAnalysis(key: string) {
     if (error instanceof DocumentAccessError) {
       documentToken = null
       notice('analysis-status', error.message + ' 点击「重试存档」可重新导入当前 PDF。', true)
+    } else if (error instanceof AccountKeyError) {
+      notice('analysis-status', error.message, true)
+      const recharge = element('a', '', '前往账户中心充值')
+      recharge.id = 'recharge'
+      recharge.href = 'https://account.thanejoss.com/recharge'
+      recharge.target = '_blank'
+      recharge.rel = 'noopener noreferrer'
+      byId('analysis-status').append(' ', recharge)
     } else {
-      const reason = error instanceof Error ? error.message : '服务暂时不可用。'
-      notice('analysis-status', reason + ' 已完成 ' + completed + ' / ' + sentences.length + ' 句，可从当前进度重试。', true)
+      notice('analysis-status', error instanceof Error ? error.message : '服务暂时不可用。', true)
     }
   } finally {
     if (analysis === controller) { analysis = null; actions() }
@@ -352,17 +350,7 @@ drop.addEventListener('drop', event => {
 })
 demoButton.addEventListener('click', () => { void loadDocument() })
 retryButton.addEventListener('click', () => { if (!pendingDocument) void saveDocument() })
-analyzeButton.addEventListener('click', openKeyDialog)
-byId('cancel-key').addEventListener('click', () => dialog.close())
-dialog.addEventListener('close', () => { secretInput.value = '' })
-byId('key-form').addEventListener('submit', event => {
-  event.preventDefault()
-  const key = secretInput.value.trim()
-  if (!key) return
-  secretInput.value = ''
-  dialog.close()
-  void runAnalysis(key)
-})
+analyzeButton.addEventListener('click', () => { void runAnalysis() })
 byId('stop').addEventListener('click', stopAnalysis)
 byId('prev').addEventListener('click', () => view?.goToPage(currentPage - 1))
 byId('next').addEventListener('click', () => view?.goToPage(currentPage + 1))
