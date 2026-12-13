@@ -361,20 +361,22 @@ test('cache is scoped to the PDF bytes, sentence fingerprint and analysis versio
   assert.equal(upstream.mock.callCount(), 1);
 });
 
-test('v3 preserves v1 and v2 history but rejects old visits and cached graphs for identical sentences', async t => {
+test('v4 preserves v1 through v3 history but rejects old visits and cached graphs for identical sentences', async t => {
   const { env, upstream } = await setup(t);
   const v3 = 'logicmap-discourse-1/analysis-3';
+  const v4 = 'logicmap-discourse-1/analysis-4';
   const oldTokens = [];
-  for (const version of ['logicmap-discourse-1/analysis-1', 'logicmap-discourse-1/analysis-2']) {
+  for (const version of ['logicmap-discourse-1/analysis-1', 'logicmap-discourse-1/analysis-2', v3]) {
     const old = await open(env);
     assert.equal(old.completed, 0);
     assert.equal((await analyze(env, old.token)).status, 200);
     oldTokens.push(old.token);
-    // Simulate live visits and batches from before per-question decisions were archived.
+    // Only v3 and later archived per-question decisions.
+    const graph = version === v3 ? 'graph' : "json_remove(graph, '$.decisions')";
     await env.DB.batch([
-      env.DB.prepare('UPDATE visits SET version = ? WHERE version = ?').bind(version, v3),
-      env.DB.prepare("UPDATE relation_batches SET version = ?, graph = json_remove(graph, '$.decisions') WHERE version = ?")
-        .bind(version, v3),
+      env.DB.prepare('UPDATE visits SET version = ? WHERE version = ?').bind(version, v4),
+      env.DB.prepare(`UPDATE relation_batches SET version = ?, graph = ${graph} WHERE version = ?`)
+        .bind(version, v4),
     ]);
   }
 
@@ -382,23 +384,24 @@ test('v3 preserves v1 and v2 history but rejects old visits and cached graphs fo
   assert.equal(fresh.completed, 0);
   assert.deepEqual(fresh.graph.edges, []);
   for (const token of oldTokens) assert.equal((await analyze(env, token)).status, 403);
-  assert.equal(upstream.mock.callCount(), 2);
+  assert.equal(upstream.mock.callCount(), 3);
 
   assert.equal((await analyze(env, fresh.token)).status, 200);
-  assert.equal(upstream.mock.callCount(), 3);
+  assert.equal(upstream.mock.callCount(), 4);
   const restored = await open(env);
   assert.equal(restored.completed, 12);
   assert.equal(restored.graph.edges.length, 1);
   assert.equal((await analyze(env, restored.token)).status, 200);
-  assert.equal(upstream.mock.callCount(), 3);
+  assert.equal(upstream.mock.callCount(), 4);
   const versions = await env.DB.prepare("SELECT version, json_type(graph, '$.decisions') AS decisions FROM relation_batches ORDER BY version").all();
   assert.deepEqual(versions.results, [
     { version: 'logicmap-discourse-1/analysis-1', decisions: null },
     { version: 'logicmap-discourse-1/analysis-2', decisions: null },
-    { version: v3, decisions: 'array' }
+    { version: v3, decisions: 'array' },
+    { version: v4, decisions: 'array' }
   ]);
   const logs = await env.DB.prepare('SELECT kind FROM activity ORDER BY id').all();
-  assert.deepEqual(logs.results.map(row => row.kind), ['import', 'analyze', 'import', 'analyze', 'import', 'analyze', 'import', 'restore', 'reuse']);
+  assert.deepEqual(logs.results.map(row => row.kind), ['import', 'analyze', 'import', 'analyze', 'import', 'analyze', 'import', 'analyze', 'import', 'restore', 'reuse']);
   assert.equal((await env.PDFS.list()).objects.length, 1);
 });
 

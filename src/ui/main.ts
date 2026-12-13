@@ -149,8 +149,8 @@ function show(id: string | null, revealTree: boolean, revealPage: boolean) {
   view?.select(id, revealPage)
   tree?.show(id, revealTree)
 }
-function activate(id: string | null, fromPaper: boolean) {
-  show(id ?? selected, fromPaper && id !== null, false)
+function activate(id: string | null) {
+  show(id ?? selected, false, false)
 }
 function select(id: string, fromPaper: boolean) {
   selected = id
@@ -159,7 +159,7 @@ function select(id: string, fromPaper: boolean) {
 function refreshTree() {
   if (!paper) return
   tree = renderTree(byId('forest'), byId('context-body'), paper.sentences, graph, completed,
-    id => activate(id, false), id => select(id, false))
+    activate, id => select(id, false))
   byId('map-meta').textContent = completed ? graph.edges.length + ' 条联系 · ' + graph.orphans.length + ' 个待核孤儿分支' : ''
   tree.show(selected)
 }
@@ -263,7 +263,7 @@ async function loadDocument(file?: File | LibraryFile) {
     loading.signal.throwIfAborted()
     const host = element('div', 'pdf-host')
     const nextView = await nextPaper.mount(host, {
-      onHover: id => activate(id, true), onSelect: id => select(id, true), onPageChange: updatePage
+      onHover: activate, onSelect: id => select(id, true), onPageChange: updatePage
     })
     // Keep the current paper and its token together until the new reader is ready.
     loading.signal.throwIfAborted()
@@ -440,15 +440,22 @@ byId('prev').addEventListener('click', () => view?.goToPage(currentPage - 1))
 byId('next').addEventListener('click', () => view?.goToPage(currentPage + 1))
 byId<HTMLSelectElement>('zoom').addEventListener('change', event => view?.setZoom(Number((event.target as HTMLSelectElement).value)))
 
+let readingPosition: { y: number; id: string | null } | null = null
 function setPane(pane: 'paper' | 'map') {
+  if (pane === 'paper') readingPosition = null
   byId('panels').classList.toggle('mobile-map', pane === 'map')
   for (const item of ['map', 'paper']) byId('tab-' + item).setAttribute('aria-pressed', String(item === pane))
 }
 byId('tab-paper').addEventListener('click', () => {
+  const position = readingPosition
+  if (!position) return
   setPane('paper')
-  view?.select(selected, true)
+  if (position.id === selected) window.scrollTo(0, position.y)
+  else view?.select(selected, true)
 })
 byId('tab-map').addEventListener('click', () => {
+  if (readingPosition) return
+  readingPosition = { y: window.scrollY, id: selected }
   setPane('map')
   tree?.show(selected, true)
 })

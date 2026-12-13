@@ -287,3 +287,53 @@ test('keeps ordinary appendix references in their section and resumes at a stand
   ])
   assert.deepEqual(fragments.get(2)[0], { id: 's1', text: 'Appendix A for the hypothesis' })
 })
+
+test('removes runs of mixed-case diagram labels before joining the surrounding prose', () => {
+  const { sentences, fragments } = segmentMarkdown([
+    '## Method', 'The model can', 'Training', 'A', 'ug-ment', 'Testing',
+    'Raw Signal Estimated Signal Reference Signal', 'Figure 1: Stages.', 'recover the signal.',
+    'Most errors came from the', '<!-- PAGE_BREAK -->',
+    'Noise Model', 'Adapter #1', '#### RNN', 'Decoder Encoder', 'Linear projection',
+    'Channel connection', 'Fig. 2. Architecture.', 'last layer.',
+  ].join('\n\n'))
+  assert.deepEqual(sentences.map(s => [s.text, s.section]), [
+    ['The model can recover the signal.', 'Method'], ['Most errors came from the last layer.', 'Method'],
+  ])
+  assert.deepEqual(fragments.get(2), [{ id: 's2', text: 'last layer.' }])
+})
+
+test('keeps short claims, lead-ins, list items and weak evidence near captions', () => {
+  const { sentences } = segmentMarkdown([
+    '## Results', 'It works.', '有效。', 'Our main contributions are:', '1. Faster.', '2. Smaller.',
+    'The formulas are as follows:', 'N = 60 patients', 'were enrolled.',
+    'Accuracy increased', 'across both datasets', 'Input', 'Hidden Layer', 'Output',
+    'Linear projection', 'Element-wise product', 'Figure 1: Layers.', 'We checked it.',
+    'Error declined', 'after training', 'Figure 2: Results.', '再测。', '无效。',
+  ].join('\n\n'))
+  assert.deepEqual(sentences.map(s => s.text), [
+    'It works.', '有效。', 'Our main contributions are:', 'Faster.', 'Smaller.',
+    'The formulas are as follows:', 'N = 60 patients were enrolled.', 'Accuracy increased across both datasets',
+    'We checked it.', 'Error declined after training', '再测。', '无效。',
+  ])
+  assert.ok(sentences.every(s => s.section === 'Results'))
+})
+
+test('filters diagram operations and split tokens only when adjacent to a caption', () => {
+  const diagram = ['Network Architecture', 'Encoder Block #2', 'Fast Projection',
+    'conv conv', 'reshape X', 'conv', 'Output', 'Matrix multiplication', 'Linear projection']
+  const withCaption = segmentMarkdown([...diagram, 'Figure 4: Operations.', 'We evaluated it.'].join('\n\n'))
+  assert.deepEqual(withCaption.sentences.map(s => s.text), ['We evaluated it.'])
+  const withoutCaption = segmentMarkdown(diagram.join('\n\n'))
+  assert.equal(withoutCaption.sentences.map(s => s.text).join(' '), diagram.join(' '))
+})
+
+test('never starts a mixed diagram at a lone heading or a numbered item', () => {
+  const { sentences } = segmentMarkdown([
+    '## Findings', 'Accuracy increased', 'Input', 'Layer', 'Output', 'Figure 1: Model.',
+    'on both datasets.', '1. Sample sizes 12 13 14 15', 'Table 1: Metrics.', 'were tested.',
+  ].join('\n\n'))
+  assert.deepEqual(sentences.map(s => [s.text, s.section, s.block]), [
+    ['Accuracy increased on both datasets.', 'Findings', 'paragraph'],
+    ['Sample sizes 12 13 14 15 were tested.', 'Findings', 'item'],
+  ])
+})

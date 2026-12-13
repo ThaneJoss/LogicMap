@@ -34,14 +34,41 @@ function parseBlock(raw: string) {
 
 type Block = ReturnType<typeof parseBlock>
 
-function isLabel({ text, list, heading }: Block) {
-  if (list || !text || text.length > 72 || caption.test(text) || sentenceEnd.test(text) || unfinished.test(text) ||
-      /[:：;；-]$|^(?:(?:we|this|the|our|these|it)\b|我们|本文|本研究)/iu.test(text)) return false
-  // Stop at ordinary prose even when a run of genuine labels follows it.
+function labelStrength({ text, list, heading }: Block) {
+  if (list || !text || caption.test(text) || sentenceEnd.test(text)) return
+  if (isTableRow(text)) return 'strong'
+  if (text.length > 72 || unfinished.test(text) ||
+      /[:：;；-]$|^(?:(?:we|this|the|our|these|it)\b|我们|本文|本研究)/iu.test(text)) return
   const tokens = text.split(' ')
-  if (heading) return tokens.length <= 8
-  if (/^\p{Script=Han}+$/u.test(text)) return text.length <= 4
-  return tokens.length <= 4 && tokens.every(token => /^[\p{Lu}\d.+−-]/u.test(token))
+  if (tokens.length > 8) return
+  if (heading) return 'strong'
+  if (/\p{Script=Han}/u.test(text)) return /^\p{Script=Han}{1,4}$/u.test(text) ? 'strong' : undefined
+  if (tokens.length <= 4 && tokens.every(token => /^[\p{Lu}\d.+−-]/u.test(token))) return 'strong'
+  // Split words, lower-case operators and mixed-case legends need nearby
+  // evidence. Length alone cannot distinguish them from column breaks.
+  if (text.length > 48 || /[=∈≈≔,;:!?]|\.\s|\b(?:is|are|was|were|can|the|of|in|and|by|with|across)\b/iu.test(text)) return
+  if (tokens.every(token => /^[\p{Lu}\d#.+−-]/u.test(token))) return 'strong'
+  return 'weak'
+}
+
+function figureStart(blocks: Block[], end: number) {
+  let start = end
+  let strictStart = end
+  let nextStrong = false
+  let headings = 0
+  for (let j = end - 1; j >= 0; j--) {
+    const strength = labelStrength(blocks[j])
+    if (!strength) break
+    if (strength === 'strong') {
+      if (blocks[j].heading) headings++
+      if (j === strictStart - 1) strictStart = j
+      // Start at two consecutive clear labels. Preserve a lone section
+      // heading and require at least four blocks to include weaker labels.
+      if (nextStrong && (!blocks[j].heading || headings > 1) && (j === strictStart || end - j >= 4)) start = j
+    }
+    nextStrong = strength === 'strong'
+  }
+  return start
 }
 
 function isTableRow(text: string) {
@@ -80,17 +107,10 @@ function pageBlocks(page: string) {
     excluded.add(i)
     if (/^(?:table|表)/iu.test(block.text)) {
       for (const direction of [-1, 1]) {
-        for (let j = i + direction; blocks[j] && isTableRow(blocks[j].text); j += direction) excluded.add(j)
+        for (let j = i + direction; blocks[j] && !blocks[j].list && isTableRow(blocks[j].text); j += direction) excluded.add(j)
       }
     } else {
-      let start = i
-      while (start && (isLabel(blocks[start - 1]) || isTableRow(blocks[start - 1].text))) start--
-      // A single section heading just before the diagram belongs to the prose.
-      // Charts may also contain entire runs of bold labels marked as headings.
-      if (start < i && blocks[start].heading && !blocks.slice(start + 1, i).some(b => b.heading)) start++
-      if (i - start >= 2) {
-        for (let j = start; j < i; j++) excluded.add(j)
-      }
+      for (let j = figureStart(blocks, i); j < i; j++) excluded.add(j)
     }
   }
   return blocks.filter(({ text }, i) => {

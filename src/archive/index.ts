@@ -13,7 +13,7 @@ export interface ArchiveBindings {
 
 // Bump for changes to PDF cleanup, segmentation, model, prompt, batching or edge selection.
 // A new generation invalidates old visits and batches even for identical sentence text.
-const version = TAXONOMY_VERSION + '/analysis-3'
+const version = TAXONOMY_VERSION + '/analysis-4'
 const digestPattern = /^[a-f0-9]{64}$/
 const maxPdfBytes = 50 * 1024 * 1024
 

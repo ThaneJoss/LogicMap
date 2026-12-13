@@ -76,7 +76,9 @@ export function renderTree(
     meta.append(element('span', 'sid', sentence.id.toUpperCase()), element('span', orphans.has(sentence.id) ? 'orphan-label' : '', relationLabel))
     action.append(meta, element('span', 'node-text', sentence.text))
     action.title = sentence.text
-    action.addEventListener('pointerenter', () => hover(sentence.id))
+    action.addEventListener('pointermove', event => {
+      if (event.pointerType !== 'touch' && (event.movementX || event.movementY)) hover(sentence.id)
+    })
     action.addEventListener('pointerleave', () => hover(null))
     action.addEventListener('focus', () => hover(sentence.id))
     action.addEventListener('blur', () => hover(null))
