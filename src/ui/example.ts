@@ -32,6 +32,7 @@ export function annotateExample(sentences: Sentence[]): Graph {
   return {
     edges,
     roots: sentences.filter(sentence => !hasParent.has(sentence.id)).map(sentence => sentence.id),
+    notes: [],
     orphans: ids[6] ? [ids[6]] : []
   }
 }

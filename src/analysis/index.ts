@@ -1,3 +1,5 @@
+import { expandSelection, MIN_PARENT_CONFIDENCE, PARENT_RUBRIC, parentQuestion, selectedParent, selectionFor } from './parents.ts';
+import type { Selection } from './parents.ts';
 import { candidateSelector } from './candidates.ts';
 import { BATCH_SIZE } from '../archive/shared.ts';
 import { RequestError } from '../request.ts';
@@ -22,13 +24,20 @@ export interface RelationEdge {
   label: string;
   confidence: number;
   primary: boolean;
+  parentConfidence?: number;
+  typeUncertain?: boolean;
 }
+
+export type RootNote =
+  | { id: string; kind: 'guide' | 'reference' | 'missing' | 'weak' | 'conflict' }
+  | { id: string; kind: 'passage'; sources: string[] };
 
 export interface AnalysisResult {
   taxonomyVersion: string;
   edges: RelationEdge[];
   roots: string[];
   orphans: string[];
+  notes: RootNote[];
 }
 
 export type Decide = (body: string, signal: AbortSignal) => Promise<Response>;
@@ -47,23 +56,26 @@ interface BatchOptions {
   decisions?: DecisionRecord[];
 }
 
-interface ChoiceQuestion {
+export interface ChoiceQuestion {
   type: 'choice';
   name: string;
   instructions: string;
   choices: {value: string; description: string}[];
 }
 
-interface Answer {
+export interface Answer {
   choice: string;
   confidence: number;
 }
 
-/** One-based evidence numbers. Only pair questions have a source. */
+// One-based numbers keep the audit independent of client-defined IDs.
 export interface DecisionRecord extends Answer {
   target: number;
+  phase: 'select' | 'expand' | 'label';
+  candidates?: number[];
+  passage?: number[];
   source?: number;
-  outcome: 'primary' | 'crosslink' | 'below_primary' | 'below_crosslink' |
+  outcome: 'primary' | 'crosslink' | 'below_crosslink' | 'no_primary' | 'expanded' |
     'none' | 'unclear' | 'root' | 'orphan' | 'has_parent';
 }
 
@@ -72,15 +84,10 @@ const RELATION_CHOICES = [
   {value: 'none', description: 'The pair has no identifiable direct discourse link.'},
   {value: 'unclear', description: 'Insufficient context to classify this pair.'},
 ];
-const ROLE_CHOICES = [
-  {value: 'anchor', description: 'The sentence states the research objective, or opens a section with an identifiable role in that objective.'},
-  {value: 'dependent', description: 'The sentence needs an antecedent or its purpose in this manuscript is unclear.'},
-];
-
 function evidenceId(index: number) {
   return 'S' + (index + 1);
 }
-const MIN_EDGE_CONFIDENCE = 0.55;
+const MIN_TYPE_CONFIDENCE = 0.55;
 const MIN_CROSSLINK_CONFIDENCE = 0.75;
 
 const RUBRIC = [
@@ -102,79 +109,124 @@ export async function analyzeSentences(sentences: readonly AnalysisSentence[], d
     throw new DecisionsError(400, '句子范围超出文章边界。');
   }
 
-  const result: AnalysisResult = {taxonomyVersion: TAXONOMY_VERSION, edges: [], roots: [], orphans: []};
+  const result: AnalysisResult = {taxonomyVersion: TAXONOMY_VERSION, edges: [], roots: [], orphans: [], notes: []};
   if (!count) return result;
   const selectAntecedents = candidateSelector(sentences);
   for (let offset = start; offset < start + count; offset += BATCH_SIZE) {
     const end = Math.min(offset + BATCH_SIZE, start + count);
-    const candidates = new Map<number, number[]>();
+    const plans = Array.from({length: end - offset}, (_, i) => {
+      const target = offset + i;
+      return selectionFor(sentences, target, selectAntecedents(target));
+    });
     const context = new Set<number>([0, 1, sentences.length - 1]);
-    // Keep continuous prose across batch boundaries. Distant candidates are
-    // included independently and context-only excerpts never create questions.
     for (let i = Math.max(0, offset - BATCH_SIZE); i < Math.min(sentences.length, end + BATCH_SIZE); i++) context.add(i);
+    const excerpts = (items: Selection[]) => {
+      for (const plan of items) {
+        for (const index of plan.candidates) context.add(index);
+        for (const index of plan.passage) context.add(index);
+      }
+      return [...context].filter(i => i < sentences.length).sort((a, b) => a - b)
+        .map(i => ({id: evidenceId(i), section: sentences[i].section, block: sentences[i].block, text: sentences[i].text}));
+    };
+
+    const choose = (items: Selection[]) =>
+      requestDecisions(decide, items.map(parentQuestion), excerpts(items), PARENT_RUBRIC, options.signal);
+    const parents = await choose(plans);
+    const expanded = plans.filter(plan => expandSelection(sentences, plan, parents.get('role_' + plan.target)!));
+    if (expanded.length) {
+      for (const [name, answer] of await choose(expanded)) parents.set(name, answer);
+    }
+
+    // Only ask about types once the parent has been chosen. Preserve the
+    // original candidate pool for crosslinks, adding at most one new parent
+    // per target (12 targets × 12 questions fits the account limit).
     const questions: ChoiceQuestion[] = [];
-    for (let target = offset; target < end; target++) {
-      const sources = selectAntecedents(target);
-      candidates.set(target, sources);
-      for (const index of sources) context.add(index);
-      questions.push({
-        type: 'choice', name: 'role_' + target, choices: ROLE_CHOICES,
-        instructions: 'Can sentence ' + evidenceId(target) + ' stand as a root because its objective or section topic clearly serves the manuscript purpose evident in the supplied excerpts? Choose anchor only with that evidence. Coherence within its own group, introducing a new subject, and having later elaborations do not establish this. Choose dependent when its connection to the main argument needs review.',
-      });
+    const links = plans.map(plan => {
+      const answer = parents.get('role_' + plan.target)!;
+      const primary = selectedParent(plan, answer);
+      const sources = primary === undefined ? [] : [primary, ...plan.base.filter(i => i !== primary)];
       for (const source of sources) {
         questions.push({
-          type: 'choice', name: pairName(source, target), choices: RELATION_CHOICES,
-          instructions: 'Classify the direct role of target ' + evidenceId(target) + ' (B) in relation to antecedent ' + evidenceId(source) + ' (A). B is the later sentence. A report of an observed effect of a method is its consequence. If there is no direct connection choose none.',
+          type: 'choice', name: pairName(source, plan.target), choices: RELATION_CHOICES,
+          instructions: 'Classify the direct role of target ' + evidenceId(plan.target) + ' (B) in relation to antecedent ' +
+            evidenceId(source) + ' (A). B is the later sentence. If there is no direct connection choose none.',
         });
       }
-    }
-    const excerpts = [...context].filter(index => index >= 0 && index < sentences.length)
-      .sort((a, b) => a - b)
-      .map(index => ({id: evidenceId(index), section: sentences[index].section, block: sentences[index].block, text: sentences[index].text}));
-    const answers = await requestDecisions(decide, questions, excerpts, options.signal);
-    for (const [target, sources] of candidates) {
-      const targetId = sentences[target].id;
-      // Stable sorting keeps the closest antecedent first on equal confidence.
-      const ranked = sources.map(source => ({ source, answer: answers.get(pairName(source, target))! }))
-        .sort((a, b) => b.answer.confidence - a.answer.confidence);
-      let attached = false;
-      for (const {source, answer} of ranked) {
-        const {choice, confidence} = answer;
-        let outcome: DecisionRecord['outcome'];
-        if (choice === 'none' || choice === 'unclear') outcome = choice;
-        else if (confidence < MIN_EDGE_CONFIDENCE) outcome = 'below_primary';
-        else if (!attached) outcome = 'primary';
-        else if (confidence < MIN_CROSSLINK_CONFIDENCE) outcome = 'below_crosslink';
-        else outcome = 'crosslink';
-        options.decisions?.push({source: source + 1, target: target + 1, ...answer, outcome});
-        if (outcome === 'primary' || outcome === 'crosslink') {
-          const relation = choice as RelationId;
-          attached = true;
-          result.edges.push({source: sentences[source].id, target: targetId, relation,
-            label: RELATIONS[relation].label, confidence, primary: outcome === 'primary'});
-        }
-      }
-      const role = answers.get('role_' + target)!;
-      const orphan = role.choice !== 'anchor' || role.confidence < MIN_EDGE_CONFIDENCE;
-      options.decisions?.push({target: target + 1, ...role, outcome: attached ? 'has_parent' : orphan ? 'orphan' : 'root'});
-      if (!attached) {
-        result.roots.push(targetId);
-        if (orphan) result.orphans.push(targetId);
-      }
+      return {plan, answer, sources};
+    });
+    const labels = questions.length
+      ? await requestDecisions(decide, questions, excerpts(plans), RUBRIC, options.signal)
+      : new Map<string, Answer>();
+    options.signal?.throwIfAborted();
+    for (const {plan, answer, sources} of links) {
+      recordTarget(sentences, result, plan, answer, sources, labels, options.decisions);
     }
   }
   return result;
+}
+
+function recordTarget(sentences: readonly AnalysisSentence[], result: AnalysisResult, plan: Selection, answer: Answer,
+  sources: number[], labels: Map<string, Answer>, log?: DecisionRecord[]) {
+  const {target, expandedFrom, passage} = plan;
+  const id = sentences[target].id;
+  const numbers = (indices: number[]) => indices.map(i => i + 1);
+  if (expandedFrom) log?.push({
+    ...expandedFrom.answer, target: target + 1, phase: 'select', outcome: 'expanded',
+    candidates: numbers(expandedFrom.candidates), passage: numbers(passage),
+  });
+  let attached = false;
+  for (const source of sources) {
+    const label = labels.get(pairName(source, target))!;
+    const {choice, confidence} = label;
+    const primary = source === sources[0];
+    let outcome: DecisionRecord['outcome'];
+    if (choice === 'none' || choice === 'unclear') outcome = choice;
+    else if (primary) outcome = 'primary';
+    else if (!attached) outcome = 'no_primary';
+    else outcome = confidence >= MIN_CROSSLINK_CONFIDENCE ? 'crosslink' : 'below_crosslink';
+    log?.push({...label, phase: 'label', target: target + 1, source: source + 1, outcome});
+    if (outcome === 'primary' || outcome === 'crosslink') {
+      const relation = choice as RelationId;
+      result.edges.push({
+        source: sentences[source].id, target: id, relation, label: RELATIONS[relation].label, confidence, primary,
+        ...(primary && {parentConfidence: answer.confidence, typeUncertain: confidence < MIN_TYPE_CONFIDENCE}),
+      });
+      attached = true;
+    }
+  }
+
+  let outcome: DecisionRecord['outcome'] = 'has_parent';
+  if (!attached) {
+    result.roots.push(id);
+    const {choice, confidence} = answer;
+    outcome = 'root';
+    if (sources.length || choice === 'dependent' || (target > 0 && confidence < MIN_PARENT_CONFIDENCE)) {
+      // Negative type checks never silently substitute a different parent.
+      outcome = 'orphan';
+      result.orphans.push(id);
+      const kind = sources.length ? 'conflict' : choice === 'dependent' ? 'missing' : 'weak';
+      result.notes.push({id, kind});
+    } else if (choice === 'passage') {
+      result.notes.push({id, kind: 'passage', sources: passage.map(i => sentences[i].id)});
+    } else if (choice === 'reference' || choice === 'guide') {
+      result.notes.push({id, kind: choice});
+    }
+  }
+  log?.push({
+    ...answer, target: target + 1, phase: expandedFrom ? 'expand' : 'select', candidates: numbers(plan.candidates),
+    passage: numbers(passage), outcome,
+  });
 }
 
 function pairName(source: number, target: number): string {
   return 'pair_' + source + '_' + target;
 }
 
-async function requestDecisions(decide: Decide, questions: ChoiceQuestion[], excerpts: unknown[], signal?: AbortSignal): Promise<Map<string, Answer>> {
+async function requestDecisions(decide: Decide, questions: ChoiceQuestion[], excerpts: unknown[], rubric: string, signal?: AbortSignal): Promise<Map<string, Answer>> {
   const request = {
     model: 'gpt-6-luna',
     input: [
-      {role: 'developer', content: RUBRIC},
+      {role: 'developer', content: rubric},
       {role: 'user', content: JSON.stringify(excerpts)},
     ],
     questions,

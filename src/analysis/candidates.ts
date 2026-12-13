@@ -130,3 +130,33 @@ function indexLayout(sentences: readonly AnalysisSentence[]) {
     return {sectionStart, anchors};
   });
 }
+
+// Let a referring expression reach across an intervening explanation without
+// putting every extra sentence through the 29-way relation classifier.
+const resumes = /\b(?:above|aforementioned|earlier|previously|the (?:first|last|former|latter)|then|subsequently|these|those|respectively)\b|上述|前面|分别|随后|然后|接下来|前[一二三四五六七八九十\d]+[个组项种]/iu;
+
+export function parentCandidates(sentences: readonly AnalysisSentence[], target: number, base: number[], expand = false) {
+  const sources = new Set(base);
+  const back = expand ? 2 * BATCH_SIZE : resumes.test(sentences[target].text) ? BATCH_SIZE + 1 : 0;
+  for (let i = target - 1; i >= Math.max(0, target - back); i--) sources.add(i);
+  if (expand) {
+    // Include earlier topic sentences outside the contiguous window. The
+    // account service allows at most 64 choices including non-sentence roles.
+    for (let i = target - back - 1; i >= 0 && sources.size < 40; i--) {
+      if (sentences[i].block || sentences[i].section !== sentences[i - 1]?.section) sources.add(i);
+    }
+  }
+  return [...sources].sort((a, b) => b - a);
+}
+
+// A passage is grounded in actual sentences, never a made-up parent. Limit
+// it to the visible portion of one paragraph immediately before the target.
+export function precedingPassage(sentences: readonly AnalysisSentence[], target: number) {
+  const passage: number[] = [];
+  for (let i = target - 1; i >= 0 && passage.length < BATCH_SIZE; i--) {
+    if (sentences[i].section !== sentences[target].section) break;
+    passage.push(i);
+    if (sentences[i].block) break;
+  }
+  return passage.length >= 2 ? passage.reverse() : [];
+}

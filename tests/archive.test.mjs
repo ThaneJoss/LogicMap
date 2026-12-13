@@ -34,9 +34,10 @@ async function setup(t) {
   env.LOGIN = LOGIN;
   env.UPLOAD_LIMIT = { limit: async () => ({ success: true }) };
   const upstream = t.mock.fn(async (_url, init) => {
+    const choices = {role_0:'anchor', role_1:'s1', role_2:'guide', role_12:'s12', pair_0_1:'example', pair_11_12:'example'};
     const answers = JSON.parse(init.body).questions.map(({ name }) => ({
       name, type: 'choice', confidence: .97,
-      choice: name.startsWith('role_') ? 'dependent' : ['pair_0_1', 'pair_11_12'].includes(name) ? 'example' : 'none'
+      choice: choices[name] ?? (name.startsWith('role_') ? 'anchor' : 'none')
     }));
     return Response.json({ answers });
   });
@@ -205,7 +206,7 @@ test('an old file reopens with a fresh token, reuses compatible batches and allo
   assert.equal((await reopen(env, { text: sentences.slice(1) })).completed, 0);
   await env.DB.prepare("UPDATE relation_batches SET version = 'old'").run();
   assert.equal((await reopen(env)).completed, 0);
-  assert.equal(upstream.mock.callCount(), 2);
+  assert.equal(upstream.mock.callCount(), 4);
   const usage = await worker.fetch(new Request(origin + '/api/auth/usage', {
     headers: { Authorization: 'Bearer ' + 'C'.repeat(43) }
   }), env);
@@ -227,7 +228,7 @@ test('reopening restores the same segmented paper without exposing decisions or 
   assert.deepEqual(saved.graph, graph);
   const changed = [text[0], { ...text[1], block: 'paragraph' }];
   assert.equal((await reopen(env, { text: changed })).completed, 0);
-  assert.equal(upstream.mock.callCount(), 1);
+  assert.equal(upstream.mock.callCount(), 2);
 });
 
 test('same PDF restores partial and complete graphs without re-billing for cached batches', async t => {
@@ -236,7 +237,7 @@ test('same PDF restores partial and complete graphs without re-billing for cache
   assert.equal(first.completed, 0);
   assert.equal(upstream.mock.callCount(), 0);
   assert.equal((await analyze(env, first.token)).status, 200);
-  assert.equal(upstream.mock.callCount(), 1);
+  assert.equal(upstream.mock.callCount(), 2);
   const [url, init] = upstream.mock.calls[0].arguments;
   assert.equal(url, 'https://account.thanejoss.com/internal/logicmap/decisions');
   assert.equal(init.method, 'POST');
@@ -252,7 +253,9 @@ test('same PDF restores partial and complete graphs without re-billing for cache
   assert.deepEqual(JSON.parse(body.input[1].content)[0], {
     id: 'S1', section: 'Private heading', text: 'Private sentence 0.'
   });
-  assert.ok(body.questions.some(q => q.name === 'pair_0_1' && q.type === 'choice'));
+  assert.ok(body.questions.some(q => q.name === 'role_1' && q.choices.some(c => c.value === 's1')));
+  const labels = JSON.parse(upstream.mock.calls[1].arguments[1].body);
+  assert.ok(labels.questions.some(q => q.name === 'pair_0_1' && q.type === 'choice'));
   for (const sensitive of [first.token, 'A'.repeat(43), 'private-browser']) {
     assert.ok(!init.body.includes(sensitive));
   }
@@ -262,17 +265,18 @@ test('same PDF restores partial and complete graphs without re-billing for cache
   assert.equal(partial.completed, 12);
   assert.deepEqual(partial.graph.edges.map(e => [e.source, e.target, e.relation]), [['s1', 's2', 'example']]);
   assert.equal((await analyze(env, partial.token)).status, 200);
-  assert.equal(upstream.mock.callCount(), 1);
+  assert.equal(upstream.mock.callCount(), 2);
   assert.equal((await analyze(env, partial.token, 12)).status, 200);
   const full = await open(env);
   assert.equal(full.completed, 13);
   assert.deepEqual(full.graph.edges.map(e => [e.source, e.target]), [['s1', 's2'], ['s12', 's13']]);
   assert.deepEqual(full.graph.roots, ['s1', ...sentences.slice(2, 12).map(s => s.id)]);
-  assert.deepEqual(full.graph.orphans, full.graph.roots);
-  assert.equal(upstream.mock.callCount(), 2);
+  assert.deepEqual(full.graph.orphans, []);
+  assert.deepEqual(full.graph.notes, [{id:'s3',kind:'guide'}]);
+  assert.equal(upstream.mock.callCount(), 4);
   const last = JSON.parse(await env.DB.prepare('SELECT graph FROM relation_batches WHERE start_index = 12').first('graph'));
   assert.deepEqual(last.decisions.find(d => d.outcome === 'primary'), {
-    source: 12, target: 13, choice: 'example', confidence: .97, outcome: 'primary'
+    phase: 'label', source: 12, target: 13, choice: 'example', confidence: .97, outcome: 'primary'
   });
 
   const key = hash(pdf) + '.pdf';
@@ -294,37 +298,39 @@ test('only the archive retains validated decisions, including rejected candidate
   const text = sentences.slice(0, 4);
   const { token } = await open(env, { text });
   const answers = [
-    ['role_0', 'anchor', .90], ['role_1', 'dependent', .92],
-    ['role_2', 'dependent', .96], ['role_3', 'dependent', .99],
+    ['role_0', 'anchor', .90], ['role_1', 's1', .92],
+    ['role_2', 's2', .96], ['role_3', 's3', .99],
     ['pair_0_1', 'example', .54], ['pair_0_2', 'none', .90], ['pair_1_2', 'unclear', .98],
     ['pair_2_3', 'example', .94], ['pair_1_3', 'parallel', .75], ['pair_0_3', 'method', .74]
   ].map(([name, choice, confidence]) => ({ type: 'choice', name, choice, confidence, debug: 'Private sentence' }));
-  upstream.mock.mockImplementationOnce(async () => Response.json({ answers }));
+  for (const [index, stage] of ['role_', 'pair_'].entries()) {
+    upstream.mock.mockImplementationOnce(async () => Response.json({ answers: answers.filter(a => a.name.startsWith(stage)) }), index);
+  }
   const fresh = await (await analyze(env, token, 0, text)).json();
   const query = env.DB.prepare('SELECT graph FROM relation_batches');
   const stored = await query.first('graph');
   const { decisions, ...graph } = JSON.parse(stored);
-  assert.deepEqual(decisions.toSorted((a, b) => a.target - b.target || (a.source ?? 0) - (b.source ?? 0)), [
-    { target: 1, choice: 'anchor', confidence: .90, outcome: 'root' },
-    { target: 2, choice: 'dependent', confidence: .92, outcome: 'orphan' },
-    { target: 2, source: 1, choice: 'example', confidence: .54, outcome: 'below_primary' },
-    { target: 3, choice: 'dependent', confidence: .96, outcome: 'orphan' },
-    { target: 3, source: 1, choice: 'none', confidence: .90, outcome: 'none' },
-    { target: 3, source: 2, choice: 'unclear', confidence: .98, outcome: 'unclear' },
-    { target: 4, choice: 'dependent', confidence: .99, outcome: 'has_parent' },
-    { target: 4, source: 1, choice: 'method', confidence: .74, outcome: 'below_crosslink' },
-    { target: 4, source: 2, choice: 'parallel', confidence: .75, outcome: 'crosslink' },
-    { target: 4, source: 3, choice: 'example', confidence: .94, outcome: 'primary' }
+  assert.equal(decisions.length, 10);
+  assert.deepEqual(decisions.filter(d => d.phase === 'select').map(d => [d.target, d.candidates, d.choice, d.outcome]), [
+    [1, [], 'anchor', 'root'], [2, [1], 's1', 'has_parent'], [3, [2,1], 's2', 'orphan'], [4, [3,2,1], 's3', 'has_parent'],
   ]);
-  assert.deepEqual(graph.edges.map(e => [e.source, e.target, e.primary]), [['s3', 's4', true], ['s2', 's4', false]]);
-  assert.deepEqual(graph.roots, ['s1', 's2', 's3']);
-  assert.deepEqual(graph.orphans, ['s2', 's3']);
+  assert.deepEqual(decisions.filter(d => d.phase === 'label').map(d => [d.source, d.target, d.choice, d.confidence, d.outcome]), [
+    [1,2,'example',.54,'primary'], [2,3,'unclear',.98,'unclear'], [1,3,'none',.90,'none'],
+    [3,4,'example',.94,'primary'], [2,4,'parallel',.75,'crosslink'], [1,4,'method',.74,'below_crosslink'],
+  ]);
+  assert.ok(!stored.includes('Private sentence'));
+  assert.deepEqual(graph.edges.map(e => [e.source, e.target, e.primary]), [['s1','s2',true], ['s3', 's4', true], ['s2', 's4', false]]);
+  assert.equal(graph.edges[0].typeUncertain, true);
+  assert.equal(graph.edges[0].parentConfidence, .92);
+  assert.deepEqual(graph.roots, ['s1', 's3']);
+  assert.deepEqual(graph.orphans, ['s3']);
+  assert.deepEqual(graph.notes, [{id:'s3',kind:'conflict'}]);
   assert.deepEqual(fresh, graph);
   const restored = await open(env, { text, headers: { Cookie: session('B') } });
   assert.deepEqual(restored, { token: restored.token, completed: 4, graph });
   assert.deepEqual(await (await analyze(env, restored.token, 0, text, session('B'))).json(), graph);
   assert.equal(await query.first('graph'), stored);
-  assert.equal(upstream.mock.callCount(), 1);
+  assert.equal(upstream.mock.callCount(), 2);
 });
 
 test('a late analysis cannot replace the winning graph or its decisions', async t => {
@@ -338,8 +344,8 @@ test('a late analysis cannot replace the winning graph or its decisions', async 
   });
   const late = await (await analyze(env, token, 0, text)).json();
   const { decisions, ...graph } = JSON.parse(await env.DB.prepare('SELECT graph FROM relation_batches').first('graph'));
-  assert.deepEqual(decisions, [{ target: 1, choice: 'dependent', confidence: .97, outcome: 'orphan' }]);
-  assert.deepEqual(graph.orphans, ['s1']);
+  assert.deepEqual(decisions, [{ target: 1, choice: 'anchor', confidence: .97, outcome: 'root', phase: 'select', candidates: [], passage: [] }]);
+  assert.deepEqual(graph.orphans, []);
   assert.deepEqual(winner, graph);
   assert.deepEqual(late, graph);
   assert.equal(upstream.mock.callCount(), 2);
@@ -358,25 +364,26 @@ test('cache is scoped to the PDF bytes, sentence fingerprint and analysis versio
   assert.equal((await analyze(env, token, 0, item)).status, 409);
   await env.DB.prepare("UPDATE relation_batches SET version = 'old'").run();
   assert.equal((await open(env)).completed, 0);
-  assert.equal(upstream.mock.callCount(), 1);
+  assert.equal(upstream.mock.callCount(), 2);
 });
 
-test('v4 preserves v1 through v3 history but rejects old visits and cached graphs for identical sentences', async t => {
+test('v5 preserves v1 through v4 history but rejects old visits and cached graphs for identical sentences', async t => {
   const { env, upstream } = await setup(t);
   const v3 = 'logicmap-discourse-1/analysis-3';
   const v4 = 'logicmap-discourse-1/analysis-4';
+  const v5 = 'logicmap-discourse-1/analysis-5';
   const oldTokens = [];
-  for (const version of ['logicmap-discourse-1/analysis-1', 'logicmap-discourse-1/analysis-2', v3]) {
+  for (const version of ['logicmap-discourse-1/analysis-1', 'logicmap-discourse-1/analysis-2', v3, v4]) {
     const old = await open(env);
     assert.equal(old.completed, 0);
     assert.equal((await analyze(env, old.token)).status, 200);
     oldTokens.push(old.token);
     // Only v3 and later archived per-question decisions.
-    const graph = version === v3 ? 'graph' : "json_remove(graph, '$.decisions')";
+    const graph = [v3, v4].includes(version) ? 'graph' : "json_remove(graph, '$.decisions')";
     await env.DB.batch([
-      env.DB.prepare('UPDATE visits SET version = ? WHERE version = ?').bind(version, v4),
+      env.DB.prepare('UPDATE visits SET version = ? WHERE version = ?').bind(version, v5),
       env.DB.prepare(`UPDATE relation_batches SET version = ?, graph = ${graph} WHERE version = ?`)
-        .bind(version, v4),
+        .bind(version, v5),
     ]);
   }
 
@@ -384,24 +391,25 @@ test('v4 preserves v1 through v3 history but rejects old visits and cached graph
   assert.equal(fresh.completed, 0);
   assert.deepEqual(fresh.graph.edges, []);
   for (const token of oldTokens) assert.equal((await analyze(env, token)).status, 403);
-  assert.equal(upstream.mock.callCount(), 3);
+  assert.equal(upstream.mock.callCount(), 8);
 
   assert.equal((await analyze(env, fresh.token)).status, 200);
-  assert.equal(upstream.mock.callCount(), 4);
+  assert.equal(upstream.mock.callCount(), 10);
   const restored = await open(env);
   assert.equal(restored.completed, 12);
   assert.equal(restored.graph.edges.length, 1);
   assert.equal((await analyze(env, restored.token)).status, 200);
-  assert.equal(upstream.mock.callCount(), 4);
+  assert.equal(upstream.mock.callCount(), 10);
   const versions = await env.DB.prepare("SELECT version, json_type(graph, '$.decisions') AS decisions FROM relation_batches ORDER BY version").all();
   assert.deepEqual(versions.results, [
     { version: 'logicmap-discourse-1/analysis-1', decisions: null },
     { version: 'logicmap-discourse-1/analysis-2', decisions: null },
     { version: v3, decisions: 'array' },
-    { version: v4, decisions: 'array' }
+    { version: v4, decisions: 'array' },
+    { version: v5, decisions: 'array' }
   ]);
   const logs = await env.DB.prepare('SELECT kind FROM activity ORDER BY id').all();
-  assert.deepEqual(logs.results.map(row => row.kind), ['import', 'analyze', 'import', 'analyze', 'import', 'analyze', 'import', 'analyze', 'import', 'restore', 'reuse']);
+  assert.deepEqual(logs.results.map(row => row.kind), ['import', 'analyze', 'import', 'analyze', 'import', 'analyze', 'import', 'analyze', 'import', 'analyze', 'import', 'restore', 'reuse']);
   assert.equal((await env.PDFS.list()).objects.length, 1);
 });
 
@@ -451,7 +459,7 @@ test('proxy errors are sanitized, logged by status, and retried only by an expli
   assert.deepEqual(errors.map(row => row.status), [409, 502, 502, 502]);
   assert.doesNotMatch(JSON.stringify(errors), /不能回显的错误|unknown_private_code|A{43}/);
   assert.equal((await analyze(env, token)).status, 200);
-  assert.equal(upstream.mock.callCount(), 5);
+  assert.equal(upstream.mock.callCount(), 6);
   assert.equal((await open(env)).completed, 12);
 });
 
@@ -539,7 +547,7 @@ test('monthly account usage counts only owned visits and newly analyzed batches'
   const bob = await open(env, { headers: { Cookie: session('B') } });
   assert.equal(bob.completed, 12);
   assert.equal((await analyze(env, bob.token, 0, sentences, session('B'))).status, 200);
-  assert.equal(upstream.mock.callCount(), 1);
+  assert.equal(upstream.mock.callCount(), 2);
   for (const [letter, totals] of [
     ['C', { imports: 2, documents: 1, analyzedBatches: 1 }],
     ['D', { imports: 1, documents: 1, analyzedBatches: 0 }]
@@ -554,8 +562,27 @@ test('monthly account usage counts only owned visits and newly analyzed batches'
   // A cached first batch does not authorize use of the first reader's account
   // for a different reader's uncached continuation.
   assert.equal((await analyze(env, bob.token, 12, sentences, session('B'))).status, 200);
-  assert.equal(upstream.mock.callCount(), 2);
-  const [, init] = upstream.mock.calls[1].arguments;
+  assert.equal(upstream.mock.callCount(), 4);
+  const [, init] = upstream.mock.calls[2].arguments;
   assert.equal(new Headers(init.headers).get('Authorization'), 'Bearer ' + 'B'.repeat(43));
   assert.equal((await (await query('D')).json()).analyzedBatches, 1);
+});
+
+test('a failed second phase saves no partial batch, a successful passage restores without further calls', async t => {
+  const {env, upstream} = await setup(t);
+  const text = sentences.slice(0,4);
+  const {token} = await open(env, {text});
+  const answer = async () => Response.json({answers:['anchor','s1','passage','reference'].map((choice,i) => ({
+    name:'role_'+i, type:'choice', choice, confidence:.98,
+  }))});
+  upstream.mock.mockImplementationOnce(answer);
+  upstream.mock.mockImplementationOnce(async () => Response.json({code:'key_exhausted'}, {status:402}), 1);
+  assert.equal((await analyze(env, token, 0, text)).status, 402);
+  assert.equal((await reopen(env,{text})).completed, 0);
+  assert.equal(upstream.mock.callCount(), 2);
+  upstream.mock.mockImplementationOnce(answer);
+  const graph = await (await analyze(env,token,0,text)).json();
+  assert.deepEqual(graph.notes,[{id:'s3',kind:'passage',sources:['s1','s2']},{id:'s4',kind:'reference'}]);
+  assert.deepEqual((await reopen(env,{text})).graph, graph);
+  assert.equal(upstream.mock.callCount(), 4);
 });
