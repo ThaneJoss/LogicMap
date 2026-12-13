@@ -110,7 +110,7 @@ export function renderTree(
       line.append(toggle, action)
       for (const edge of children.toReversed()) {
         const child = sentenceById.get(edge.target)
-        if (child) stack.push({ sentence: child, label: edge.label, depth: depth + 1 })
+        if (child) stack.push({ sentence: child, label: edgeLabel(edge), depth: depth + 1 })
       }
     } else {
       line.append(element('span', 'leaf-dot'), action)
