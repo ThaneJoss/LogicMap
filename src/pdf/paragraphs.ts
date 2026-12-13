@@ -14,6 +14,7 @@ const caption = /^(?:fig(?:ure)?\.?|table|图|表)\s*(?:[A-Z]?\d+(?:[.-]\d+)*[a-
 const equationNumber = /^[,，]?\s*\(\d+[a-z]?\)$/iu
 const displayMath = /^(?:\{[^}]+\}|[\p{L}\d_]+(?:\([^)]*\))?)\s*(?:=|∈|≈|≔)/u
 const unfinished = /(?:\b(?:a|an|the|on|of|and|or|from|to|in|by|with|using|for|between|was|were)|[,，、])$/u
+const appendixTitle = /^(?:(?:appendix|appendices|supplementary material)(?:\s+(?:[a-z]|\d+|[ivxlcdm]+))?|附录\s*(?:[a-z]|\d+|[一二三四五六七八九十]+)?)$/iu
 
 function parseBlock(raw: string) {
   const plain = raw.replace(/\*\*|__/gu, '')
@@ -33,10 +34,14 @@ function parseBlock(raw: string) {
 
 type Block = ReturnType<typeof parseBlock>
 
-function isLabel({ text, list }: Block) {
-  return !list && !caption.test(text) && !sentenceEnd.test(text) && !unfinished.test(text) &&
-    !/[:：-]$|^(?:(?:we|this|the|our|these|it)\b|我们|本文|本研究)/iu.test(text) &&
-    text.length <= 72 && text.split(' ').length <= 8
+function isLabel({ text, list, heading }: Block) {
+  if (list || !text || text.length > 72 || caption.test(text) || sentenceEnd.test(text) || unfinished.test(text) ||
+      /[:：;；-]$|^(?:(?:we|this|the|our|these|it)\b|我们|本文|本研究)/iu.test(text)) return false
+  // Stop at ordinary prose even when a run of genuine labels follows it.
+  const tokens = text.split(' ')
+  if (heading) return tokens.length <= 8
+  if (/^\p{Script=Han}+$/u.test(text)) return text.length <= 4
+  return tokens.length <= 4 && tokens.every(token => /^[\p{Lu}\d.+−-]/u.test(token))
 }
 
 function isTableRow(text: string) {
@@ -97,8 +102,8 @@ function pageBlocks(page: string) {
 }
 
 function continues(previous: string, next: string, acrossPages: boolean) {
-  if (sentenceEnd.test(previous) || /[:：;；]$/u.test(previous)) return false
-  return /^\p{Ll}/u.test(next) || unfinished.test(previous) ||
+  if (sentenceEnd.test(previous) || /[:：]$/u.test(previous)) return false
+  return /[;；]$/u.test(previous) || /^\p{Ll}/u.test(next) || unfinished.test(previous) ||
     (/^\p{Script=Han}/u.test(next) && (acrossPages || /\p{Script=Han}$/u.test(previous)))
 }
 
@@ -132,6 +137,8 @@ function afterEquation(text: string, continuing: boolean) {
   }
   const number = /\s\(\d+[a-z]?\)\s+(?=\p{L})/iu.exec(text)
   const formula = text.slice(0, number?.index)
+  // A measurement can end a column with just one word after its value.
+  if (/\d%?\s+\p{L}{2,}$/u.test(formula)) return text
   if (/[。！？!?]|\.\s|\b\p{L}{2,}\s+\p{L}{2,}\b|\p{Script=Han}{3}/u.test(formula)) return text
   if (!number) return sentenceEnd.test(text) ? text : ''
   return /[()×+−∑∈\p{Script=Greek}]/u.test(formula) ? text.slice(number.index + number[0].length) : text
@@ -170,7 +177,7 @@ export function proseParagraphs(markdown: string) {
         previous = undefined
         continue
       }
-      const appendix = /^(?:(?:appendix|appendices|supplementary material)\b|附录)/iu.test(title) && !sentenceEnd.test(text)
+      const appendix = appendixTitle.test(title) && !unfinished.test(previous?.parts.at(-1)?.text ?? '')
       if (block.heading || appendix) skipSection = false
       if (skipSection) continue
       text = afterEquation(text, inEquation)

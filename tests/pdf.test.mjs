@@ -238,3 +238,52 @@ test('preserves wrapped numbers and references while recognizing emphasized list
     ['Large changes', 'item'], ['Small changes', 'item'],
   ])
 })
+
+test('preserves measurements before a column or page break while dropping display equations', () => {
+  const { sentences, fragments } = segmentMarkdown([
+    'N = 60 patients', 'were enrolled.', 'F = Sum(x)', 'Fi ∈ R',
+    't = 2.5 seconds', '<!-- PAGE_BREAK -->', 'was sufficient.',
+  ].join('\n\n'))
+  assert.deepEqual(sentences.map(s => s.text), ['N = 60 patients were enrolled.', 't = 2.5 seconds was sufficient.'])
+  assert.deepEqual(fragments.get(2), [{ id: 's2', text: 'was sufficient.' }])
+})
+
+test('keeps short prose before a caption with and without diagram labels', () => {
+  for (const labels of [[], ['Input', 'Output']]) {
+    const { sentences } = segmentMarkdown([
+      '## Results', 'Accuracy increased', 'across both datasets', ...labels,
+      'Figure 1: Results.', 'We replicate the result.',
+    ].join('\n\n'))
+    assert.deepEqual(sentences.map(s => [s.text, s.section]), [
+      ['Accuracy increased across both datasets', 'Results'], ['We replicate the result.', 'Results'],
+    ])
+  }
+})
+
+test('keeps clauses joined across semicolons and preserves both page anchors', () => {
+  for (const [left, right, whole] of [
+    ['The baseline improved accuracy;', 'however, it doubled runtime.', 'The baseline improved accuracy; however, it doubled runtime.'],
+    ['准确率提高；', '耗时增加。', '准确率提高；耗时增加。'],
+  ]) {
+    const { sentences, fragments } = segmentMarkdown(left + '\n\n<!-- PAGE_BREAK -->\n' + right)
+    assert.deepEqual(sentences.map(s => s.text), [whole])
+    assert.deepEqual(fragments.get(1), [{ id: 's1', text: left }])
+    assert.deepEqual(fragments.get(2), [{ id: 's1', text: right }])
+    assert.deepEqual(segmentMarkdown(left + '\n\n' + right).sentences.map(s => s.text), [whole])
+  }
+})
+
+test('keeps ordinary appendix references in their section and resumes at a standalone appendix heading', () => {
+  const { sentences, fragments } = segmentMarkdown([
+    '## Results', 'We found support in', '<!-- PAGE_BREAK -->', 'Appendix A for the hypothesis',
+    'that all groups benefit.', 'See the results in', 'Appendix A', 'for details.',
+    '附录中给出', '计算过程。', 'References', 'A. Author.',
+    'Appendix A', 'More evidence.', '## Appendix B Data', 'Details follow.',
+  ].join('\n\n'))
+  assert.deepEqual(sentences.map(s => [s.text, s.section]), [
+    ['We found support in Appendix A for the hypothesis that all groups benefit.', 'Results'],
+    ['See the results in Appendix A for details.', 'Results'],
+    ['附录中给出计算过程。', 'Results'], ['More evidence.', 'Appendix A'], ['Details follow.', 'Appendix B Data'],
+  ])
+  assert.deepEqual(fragments.get(2)[0], { id: 's1', text: 'Appendix A for the hypothesis' })
+})

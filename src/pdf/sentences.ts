@@ -23,7 +23,7 @@ export function segmentMarkdown(markdown: string) {
     let full = ''
     const spans: { page: number; start: number; end: number }[] = []
     for (const part of paragraph.parts) {
-      if (full && !/[\p{Script=Han}]$/u.test(full)) {
+      if (full && !/[\p{Script=Han}；]$/u.test(full)) {
         if (full.endsWith('-') && /^\p{Ll}/u.test(part.text)) {
           full = full.slice(0, -1)
           spans[spans.length - 1].end--

@@ -29,13 +29,24 @@
         <div><h1 id="title">论文<span>逻辑</span>工作台</h1>
           <p>逐句对照原文与论证树，追踪观点的来处，找到尚未接入主线的分支。</p>
         </div>
-        <div class="drop" id="drop">
-          <p id="archive-info"><strong>导入即自动上传并存档。</strong> <a href="https://github.com/ThaneJoss/LogicMap#文件日志与分析结果" target="_blank" rel="noopener noreferrer">查看存档说明</a></p>
-          <div class="drop-text">拖入带文字层的 PDF，最大 50 MiB</div>
-          <a id="login-upload" class="primary" href="/api/auth/login" aria-describedby="archive-info">登录后上传 PDF</a>
-          <button id="upload" class="primary" type="button" aria-describedby="archive-info" hidden><span aria-hidden="true">↑</span> 上传 PDF</button>
-          <input type="file" id="file" accept=".pdf,application/pdf" aria-describedby="archive-info" disabled hidden>
-        </div>
+        <section class="drop" id="drop" aria-labelledby="library-title">
+          <div class="library-bar">
+            <h2 id="library-title">
+              <svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round">
+                <path d="M2.5 7V5A1.5 1.5 0 0 1 4 3.5h5l2.5 3H20A1.5 1.5 0 0 1 21.5 8v10.5A1.5 1.5 0 0 1 20 20H4a1.5 1.5 0 0 1-1.5-1.5Z"/><path d="M2.5 10h19"/>
+              </svg>我的文件
+            </h2>
+            <a id="login-upload" class="primary" href="/api/auth/login" aria-describedby="archive-info">登录后上传 PDF</a>
+            <button id="upload" class="primary" type="button" aria-describedby="archive-info" hidden><span aria-hidden="true">↑</span> 上传 PDF</button>
+            <input type="file" id="file" accept=".pdf,application/pdf" aria-describedby="archive-info" disabled hidden>
+          </div>
+          <div class="library-body">
+            <ul id="file-list" aria-labelledby="library-title"></ul>
+            <p id="file-status" role="status">登录后可打开已上传的文件</p>
+            <button type="button" id="more-files" hidden>加载更多</button>
+          </div>
+          <p id="archive-info"><span>可拖入带文字层的 PDF，最大 50 MiB</span><a href="https://github.com/ThaneJoss/LogicMap#文件日志与分析结果" target="_blank" rel="noopener noreferrer">导入即上传存档</a></p>
+        </section>
       </section>
       <div id="session-status" role="status" hidden></div>
       <div id="upload-status" role="status" hidden></div>
