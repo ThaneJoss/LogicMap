@@ -13,7 +13,7 @@ export interface ArchiveBindings {
 
 // Bump for changes to PDF cleanup, segmentation, model, prompt, batching or edge selection.
 // A new generation invalidates old visits and batches even for identical sentence text.
-const version = TAXONOMY_VERSION + '/analysis-4'
+const version = TAXONOMY_VERSION + '/analysis-5'
 const digestPattern = /^[a-f0-9]{64}$/
 const maxPdfBytes = 50 * 1024 * 1024
 
@@ -50,7 +50,7 @@ function batches(db: D1Database, visit: Visit, start?: number) {
 }
 
 function restore(rows: Batch[], total: number) {
-  const graph: AnalysisResult = { taxonomyVersion: TAXONOMY_VERSION, edges: [], roots: [], orphans: [] }
+  const graph: AnalysisResult = { taxonomyVersion: TAXONOMY_VERSION, edges: [], roots: [], orphans: [], notes: [] }
   let completed = 0
   for (const row of rows) {
     if (row.start_index !== completed || row.sentence_count !== Math.min(BATCH_SIZE, total - completed)) break
@@ -58,6 +58,7 @@ function restore(rows: Batch[], total: number) {
     graph.edges.push(...batch.edges)
     graph.roots.push(...batch.roots)
     graph.orphans.push(...batch.orphans)
+    graph.notes.push(...batch.notes)
     completed += row.sentence_count
   }
   return { completed, graph }

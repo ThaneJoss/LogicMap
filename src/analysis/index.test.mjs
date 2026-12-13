@@ -12,6 +12,9 @@ const sentences = [
 
 const labels = new Map([
   ['role_0', ['anchor', .98]],
+  ['role_1', ['s1', .86]],
+  ['role_2', ['s2', .95]],
+  ['role_4', ['s4', .87]],
   ['pair_0_1', ['response', .97]],
   ['pair_0_2', ['method', .79]],
   ['pair_1_2', ['causal_reason', .95]],
@@ -46,10 +49,12 @@ test('named Decisions results produce a forest and preserve a detached but inter
     ['s1', 's2', true], ['s0', 's2', false], ['s3', 's4', true],
   ]);
   assert.equal(next.edges[0].label, '解释原因');
-  assert.equal(requests.length, 2);
-  const pair = requests[1].questions.find(question => question.name === 'pair_1_2');
+  assert.equal(requests.length, 4);
+  assert.ok(requests[2].questions.every(q => q.name.startsWith('role_')));
+  assert.ok(requests[3].questions.every(q => q.name.startsWith('pair_')));
+  const pair = requests[3].questions.find(question => question.name === 'pair_1_2');
   assert.match(pair.instructions, /target S3 .*antecedent S2/);
-  const excerpts = JSON.parse(requests[1].input[1].content);
+  const excerpts = JSON.parse(requests[3].input[1].content);
   assert.equal(excerpts.find(entry => entry.id === 'S3').text, sentences[2].text);
   assert.ok(pair.choices.every(choice => choice.description.length > 0));
 });
@@ -65,21 +70,71 @@ test('rejects missing, duplicated, invalid and refused answers without returning
   }
 });
 
-test('retrieves distant Chinese context across batches and keeps low-confidence links unassigned', async () => {
-  const long = Array.from({length: 21}, (_, i) => ({id: 's' + i, text: '普通的过渡文字。'}));
+test('selects a distant parent independently of the label confidence and a higher-scoring distractor', async () => {
+  const long = Array.from({length: 21}, (_, i) => ({id: 'x' + i, text: '普通的过渡文字。'}));
   long[5].text = '冗余向量量化可降低索引开销。';
   long[20].text = '冗余向量量化在此指对相同编码进行去重。';
+  const decisions = [];
   const decide = async payload => {
-    const body = JSON.parse(payload);
-    assert.ok(body.questions.some(question => question.name === 'pair_5_20'));
-    const answers = answered(body.questions);
-    const match = answers.find(answer => answer.name === 'pair_5_20');
-    Object.assign(match, {choice: 'definition', confidence: .35});
-    return Response.json({answers});
+    const {questions} = JSON.parse(payload);
+    if (questions[0].name === 'role_20') {
+      assert.ok(questions[0].choices.some(c => c.value === 's6'));
+      return Response.json({answers: [{type: 'choice', name: 'role_20', choice: 's6', confidence: .91}]});
+    }
+    assert.ok(questions.some(question => question.name === 'pair_5_20'));
+    return Response.json({answers: questions.map(({name}) => ({
+      name, type: 'choice', choice: name === 'pair_5_20' ? 'definition' : name === 'pair_19_20' ? 'method' : 'none',
+      confidence: name === 'pair_5_20' ? .35 : .94,
+    })).reverse()});
   };
-  const result = await analyzeSentences(long, decide, {start: 20, count: 1});
-  assert.deepEqual(result.edges, []);
-  assert.deepEqual(result.orphans, ['s20']);
+  const result = await analyzeSentences(long, decide, {start: 20, count: 1, decisions});
+  assert.deepEqual(result.edges.map(e => [e.source, e.primary]), [['x5', true], ['x19', false]]);
+  assert.equal(result.edges[0].typeUncertain, true);
+  assert.equal(result.edges[0].parentConfidence, .91);
+  assert.deepEqual(result.orphans, []);
+  assert.equal(decisions.find(d => d.outcome === 'primary').confidence, .35);
+});
+
+test('does not force sentence parents for an opening, formula, signpost or multi-sentence passage', async () => {
+  const roles = ['anchor', 'guide', 'reference', 'passage', 'dependent'];
+  const decide = async body => Response.json({answers: JSON.parse(body).questions.map(({name}, i) => ({
+    type: 'choice', name, choice: roles[i], confidence: i === 0 ? .2 : .94,
+  }))});
+  const result = await analyzeSentences(sentences, decide);
+  assert.deepEqual(result.roots, sentences.map(s => s.id));
+  assert.deepEqual(result.orphans, ['s4']);
+  assert.deepEqual(result.notes, [
+    {id: 's1', kind: 'guide'}, {id: 's2', kind: 'reference'},
+    {id: 's3', kind: 'passage', sources: ['s0','s1','s2']}, {id: 's4', kind: 'missing'},
+  ]);
+});
+
+test('negative or unclear label checks require review and cannot promote another sentence', async () => {
+  for (const choice of ['none', 'unclear']) {
+    const decide = async body => Response.json({answers: JSON.parse(body).questions.map(({name}) => ({
+      type: 'choice', name, choice: name === 'role_2' ? 's2' : name === 'pair_1_2' ? choice : 'example', confidence: .99,
+    }))});
+    const result = await analyzeSentences(sentences, decide, {start: 2, count: 1});
+    assert.deepEqual(result.edges, []);
+    assert.deepEqual(result.orphans, ['s2']);
+    assert.deepEqual(result.notes, [{id: 's2', kind: 'conflict'}]);
+  }
+});
+
+test('rejects invented parents and aborts between selection and classification', async () => {
+  const reply = choice => Response.json({answers:[{name:'role_1', type:'choice', confidence:1, choice}]});
+  for (const invalid of ['s2','s3','passage','s01']) {
+    await assert.rejects(analyzeSentences(sentences, async () => reply(invalid), {start:1, count:1}), {status:502});
+  }
+  const controller = new AbortController();
+  let calls = 0;
+  const decide = async () => {
+    calls++;
+    controller.abort();
+    return reply('s1');
+  };
+  await assert.rejects(analyzeSentences(sentences, decide, {start:1, count:1, signal:controller.signal}), {name:'AbortError'});
+  assert.equal(calls, 1);
 });
 
 test('reports safe local messages for account service failures without retrying', async t => {

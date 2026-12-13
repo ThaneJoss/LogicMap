@@ -9,7 +9,14 @@ async function inspect(sentences, start, count = 1) {
     const {questions, input} = JSON.parse(body);
     const excerpts = JSON.parse(input[1].content);
     const names = new Set(questions.map(q => q.name));
-    assert.equal(names.size, questions.length);
+    for (const q of questions) {
+      assert.match(q.name, /^role_\d+$/);
+      assert.ok(q.choices.length >= 2 && q.choices.length <= 64);
+      for (const option of q.choices) {
+        if (/^s\d+$/.test(option.value)) names.add('pair_' + (+option.value.slice(1) - 1) + '_' + q.name.split('_')[1]);
+      }
+    }
+    assert.equal(new Set(questions.map(q => q.name)).size, questions.length);
     assert.ok(questions.length <= 144);
     const ids = new Set(excerpts.map(e => e.id));
     assert.equal(ids.size, excerpts.length);
@@ -18,7 +25,7 @@ async function inspect(sentences, start, count = 1) {
     }
     requests.push({names, excerpts});
     return Response.json({answers: questions.map(q => ({
-      type: 'choice', name: q.name, confidence: 1, choice: q.name.startsWith('pair_') ? 'none' : 'dependent',
+      type: 'choice', name: q.name, confidence: 1, choice: 'anchor',
     }))});
   }, {start, count});
   assert.equal(result.edges.length, 0, 'layout only selects candidates, it cannot force an edge');
@@ -104,25 +111,67 @@ test('bounds questions and preserves reading order on repeated terms and long li
   }
 });
 
-test('the same confidence gates and nearest tie-break apply to structural and ordinary candidates', async () => {
-  const {sentences} = segmentMarkdown([
-    'Survey design. Our findings:', '1. The poll closed. ' + detail, '2. Response rates grew.',
-  ].join('\n\n'));
-  const target = sentences.length - 1;
-  const responses = new Map([[1, .55]]);
+test('reference cues include sources across intervening explanations in the first round', async () => {
+  const sentences = Array.from({length: 36}, (_, i) => ({id: 'x'+i, text: 'Unique'+i+'.'}));
+  sentences[19].text = 'Five collections were tested: A, B, C, D and E.';
+  sentences[24].text = 'The first three datasets improved.';
+  sentences[30].text = 'Then, feature extraction resumes.';
+  sentences[32].text = 'We stack the layers described above.';
+  const [{names}] = await inspect(sentences,24,9);
+  for (const i of [24,30,32]) assert.ok(names.has('pair_19_' + i));
+});
+
+test('expands only unresolved selections once and labels a recovered parent across a batch boundary', async () => {
+  const text = Array.from({length: 70}, (_, i) => ({id:'x'+i, text:'Topic'+i+'.', block:'paragraph'}));
+  const decisions = [], calls = [];
   const decide = async body => {
-    const answers = JSON.parse(body).questions.map(({name}) => {
-      const score = responses.get(Number(name.split('_')[1]));
-      const choice = name.startsWith('role_') ? 'anchor' : score === undefined ? 'none' : 'elaboration';
-      return {name, type: 'choice', choice, confidence: score ?? 1};
+    const {questions, input} = JSON.parse(body);
+    const excerpts = JSON.parse(input[1].content);
+    calls.push(questions);
+    const answers = questions.map(({name,choices}) => {
+      if (name.startsWith('pair_')) return {name, type:'choice', choice:name === 'pair_30_50' ? 'method' : 'none', confidence:.9};
+      const available = choices.map(c => c.value);
+      assert.ok(available.length <= 64);
+      if (name === 'role_50') assert.equal(available.includes('s31'), calls.length === 2);
+      if (calls.length === 2) assert.ok(excerpts.some(e => e.id === 'S31'));
+      if (name === 'role_52') return {name,type:'choice',choice:'s52',confidence:.32};
+      return {name, type:'choice', choice:name === 'role_51' ? 'anchor' : calls.length === 1 ? 'dependent' : 's31', confidence:.88};
     });
-    return Response.json({answers: answers.reverse()});
+    return Response.json({answers});
   };
-  const run = async () => (await analyzeSentences(sentences, decide, {start: target, count: 1})).edges
-    .map(e => [e.source, e.primary]);
-  assert.deepEqual(await run(), [['s2', true]]);
-  responses.set(target - 1, .75);
-  assert.deepEqual(await run(), [['s' + target, true]]);
-  responses.set(1, .75);
-  assert.deepEqual(await run(), [['s' + target, true], ['s2', false]]);
+  const result = await analyzeSentences(text, decide, {start:50,count:3,decisions});
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls[1].map(q => q.name), ['role_50','role_52']);
+  assert.deepEqual(result.edges.map(e=>[e.source,e.target]), [['x30','x50']]);
+  assert.deepEqual(result.orphans, ['x52']);
+  assert.equal(result.notes[0].kind, 'weak');
+  const select = decisions.filter(d=>d.target===51 && d.phase!=='label');
+  assert.deepEqual(select.map(d=>[d.phase,d.candidates.includes(31),d.outcome]), [['select',false,'expanded'],['expand',true,'has_parent']]);
+});
+
+test('bounds all three paid requests even when every target selects a new candidate', async () => {
+  const text = Array.from({length:120},(_,i)=>({id:'x'+i,text:'Baseline '+i+' apples '+i%4+'.',block:'paragraph'}));
+  let n = 0;
+  const decide = async body => {
+    const {questions} = JSON.parse(body);
+    n++;
+    assert.ok(questions.length <= 144);
+    assert.equal(new Set(questions.map(q=>q.name)).size,questions.length);
+    return Response.json({answers:questions.map(q=>{
+      assert.ok(q.choices.length<=64);
+      const choice = n===1 ? 'dependent' : n===2 ? 's'+(+q.name.split('_')[1]-16) : 'method';
+      return {name:q.name,type:'choice',choice,confidence:.99};
+    })});
+  };
+  const result = await analyzeSentences(text,decide,{start:84,count:12});
+  assert.equal(n, 3);
+  assert.equal(result.edges.filter(e=>e.primary).length,12);
+});
+
+test('a low-confidence selection cannot be forced by structural hints when no new context exists', async () => {
+  const {sentences} = segmentMarkdown('We tested two methods:\n\n1. The first worked.');
+  const decide = async () => Response.json({answers:[{name:'role_1',type:'choice',choice:'s1',confidence:.54}]});
+  const result=await analyzeSentences(sentences,decide,{start:1,count:1});
+  assert.deepEqual(result.orphans, ['s2']);
+  assert.deepEqual(result.edges, []);
 });

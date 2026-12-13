@@ -1,6 +1,7 @@
 import { RELATIONS } from '../analysis/relations'
 import { BATCH_SIZE, fingerprint, sha256 } from '../archive/shared'
 import type { Edge, Graph, Sentence } from './model'
+import type { RootNote } from '../analysis/index'
 
 export class DocumentAccessError extends Error {}
 export class FileUnavailableError extends Error {}
@@ -58,24 +59,37 @@ export async function signOut() {
 function isEdge(value: unknown): value is Edge {
   return isRecord(value) && typeof value.source === 'string' && typeof value.target === 'string' &&
     typeof value.relation === 'string' && Object.hasOwn(RELATIONS, value.relation) && typeof value.label === 'string' &&
-    typeof value.confidence === 'number' && typeof value.primary === 'boolean'
+    typeof value.confidence === 'number' && typeof value.primary === 'boolean' &&
+    (value.typeUncertain === undefined || typeof value.typeUncertain === 'boolean') &&
+    (value.parentConfidence === undefined || typeof value.parentConfidence === 'number')
 }
 
 function isIdList(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((id: unknown) => typeof id === 'string')
 }
 
+function isRootNote(value: unknown): value is RootNote {
+  if (!isRecord(value) || typeof value.id !== 'string') return false
+  if (value.kind === 'passage') return isIdList(value.sources) && value.sources.length >= 2 && value.sources.length <= BATCH_SIZE
+  return value.kind === 'reference' || value.kind === 'guide' || value.kind === 'missing' ||
+    value.kind === 'weak' || value.kind === 'conflict'
+}
+
 function parseGraph(data: unknown, sentences: readonly Sentence[], start: number, end: number): Graph {
-  if (!isRecord(data) || !Array.isArray(data.edges) || !data.edges.every(isEdge) || !isIdList(data.roots) || !isIdList(data.orphans)) {
+  if (!isRecord(data) || !Array.isArray(data.edges) || !data.edges.every(isEdge) || !isIdList(data.roots) || !isIdList(data.orphans) ||
+      !Array.isArray(data.notes) || !data.notes.every(isRootNote)) {
     throw new Error('分析服务返回的关系数据格式不完整。')
   }
   const order = new Map(sentences.slice(0, end).map((sentence, index) => [sentence.id, index]))
   const inBatch = (id: string) => (order.get(id) ?? -1) >= start
-  if (!data.roots.every(inBatch) || !data.orphans.every(inBatch) ||
+  const roots = new Set(data.roots)
+  if (!data.notes.every(note => roots.has(note.id) && (note.kind !== 'passage' ||
+      note.sources.every(source => (order.get(source) ?? end) < (order.get(note.id) ?? -1)))) ||
+      !data.roots.every(inBatch) || !data.orphans.every(inBatch) ||
       !data.edges.every(edge => inBatch(edge.target) && (order.get(edge.source) ?? end) < (order.get(edge.target) ?? -1))) {
     throw new Error('分析结果与当前文稿的句子不匹配，请重新导入。')
   }
-  return { edges: data.edges, roots: data.roots, orphans: data.orphans }
+  return { edges: data.edges, roots: data.roots, orphans: data.orphans, notes: data.notes }
 }
 
 async function post(path: string, userId: string, headers: Record<string, string>, body: BodyInit | null, signal: AbortSignal) {

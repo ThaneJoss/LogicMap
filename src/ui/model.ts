@@ -2,10 +2,10 @@ import type { AnalysisResult, AnalysisSentence, RelationEdge } from '../analysis
 
 export type Sentence = AnalysisSentence & { page: number }
 export type Edge = RelationEdge
-export type Graph = Pick<AnalysisResult, 'edges' | 'roots' | 'orphans'>
+export type Graph = Pick<AnalysisResult, 'edges' | 'roots' | 'orphans' | 'notes'>
 
 export function emptyGraph(): Graph {
-  return { edges: [], roots: [], orphans: [] }
+  return { edges: [], roots: [], orphans: [], notes: [] }
 }
 
 export function element<K extends keyof HTMLElementTagNameMap>(

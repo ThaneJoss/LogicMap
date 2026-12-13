@@ -13,6 +13,12 @@ export function renderTree(
   const sentenceById = new Map(sentences.map(s => [s.id, s]))
   const done = sentences.slice(0, processed)
   const orphans = new Set(graph.orphans)
+  const notes = new Map(graph.notes.map(note => [note.id, note]))
+  const rootLabels = {
+    guide: '行文引导', reference: '图表或公式说明', passage: '承接段落',
+    conflict: '判定不一致，待核', missing: '承接对象待核', weak: '选择依据不足，待核'
+  }
+  const edgeLabel = (edge: Edge) => edge.label + (edge.typeUncertain ? '（类型待核）' : '')
   const incoming = new Map<string, Edge[]>()
   const outgoing = new Map<string, Edge[]>()
   const parents = new Map<string, string>()
@@ -47,7 +53,7 @@ export function renderTree(
       if (!next) continue
       const action = element('button', 'context-link')
       action.type = 'button'
-      action.append(element('span', 'sid', next.id.toUpperCase()), element('span', '', (edge.primary ? '' : '交叉联系 · ') + edge.label), element('span', 'excerpt', next.text))
+      action.append(element('span', 'sid', next.id.toUpperCase()), element('span', '', (edge.primary ? '' : '交叉联系 · ') + edgeLabel(edge)), element('span', 'excerpt', next.text))
       action.addEventListener('click', () => select(next.id))
       fragment.append(action)
     }
@@ -55,9 +61,11 @@ export function renderTree(
   }
 
   // Flat preorder keeps a 3000-sentence chain within browser layout and stack limits.
-  const stack = done.filter(s => !parents.has(s.id)).reverse().map(sentence => ({
-    sentence, depth: 0, label: orphans.has(sentence.id) ? '待核孤儿分支' : '起点'
-  }))
+  const stack = done.filter(s => !parents.has(s.id)).reverse().map(sentence => {
+    const note = notes.get(sentence.id)
+    const label = note ? rootLabels[note.kind] : orphans.has(sentence.id) ? '承接对象待核' : '起点'
+    return { sentence, depth: 0, label }
+  })
   while (stack.length) {
     const entry = stack.pop()
     if (!entry) break
@@ -102,7 +110,7 @@ export function renderTree(
       line.append(toggle, action)
       for (const edge of children.toReversed()) {
         const child = sentenceById.get(edge.target)
-        if (child) stack.push({ sentence: child, label: edge.label, depth: depth + 1 })
+        if (child) stack.push({ sentence: child, label: edgeLabel(edge), depth: depth + 1 })
       }
     } else {
       line.append(element('span', 'leaf-dot'), action)
@@ -147,8 +155,26 @@ export function renderTree(
       const before = incoming.get(sentence.id) ?? []
       const after = outgoing.get(sentence.id) ?? []
       details.append(element('p', 'link-heading', '承接自'))
-      if (before.length) details.append(contextLinks(before, 'source'))
-      else details.append(element('p', 'empty', orphans.has(sentence.id) ? '尚未找到与前文的联系，可核对其用途。' : '这句话是此分支的起点。'))
+      const note = notes.get(sentence.id)
+      if (before.length) {
+        details.append(contextLinks(before, 'source'))
+        const main = before.find(edge => edge.primary)
+        if (main?.parentConfidence !== undefined) {
+          details.append(element('p', '', '前文选择 ' + main.parentConfidence.toFixed(2) + ' · 关系类型 ' + main.confidence.toFixed(2)))
+        }
+      } else if (note?.kind === 'passage') {
+        details.append(element('p', '', '本句承接以下几句的共同内容。'))
+        for (const source of note.sources) {
+          const action = element('button', 'context-link')
+          action.type = 'button'
+          action.append(element('span', 'sid', source.toUpperCase()), element('span', 'excerpt', sentenceById.get(source)?.text))
+          action.addEventListener('click', () => select(source))
+          details.append(action)
+        }
+      } else {
+        const reason = note ? rootLabels[note.kind] : orphans.has(sentence.id) ? '尚未确定承接对象。' : '这句话是此分支的起点。'
+        details.append(element('p', '', reason))
+      }
       details.append(element('p', 'link-heading', '后续展开'))
       if (after.length) details.append(contextLinks(after, 'target'))
       else details.append(element('p', 'empty', processed < sentences.length ? '当前已分析部分中暂无后续展开。' : '暂无后续展开。'))

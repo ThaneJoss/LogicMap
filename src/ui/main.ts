@@ -160,7 +160,7 @@ function refreshTree() {
   if (!paper) return
   tree = renderTree(byId('forest'), byId('context-body'), paper.sentences, graph, completed,
     activate, id => select(id, false))
-  byId('map-meta').textContent = completed ? graph.edges.length + ' 条联系 · ' + graph.orphans.length + ' 个待核孤儿分支' : ''
+  byId('map-meta').textContent = completed ? graph.edges.length + ' 条联系 · ' + graph.orphans.length + ' 个分支待核' : ''
   tree.show(selected)
 }
 function updatePage(page: number) {
@@ -376,6 +376,7 @@ async function runAnalysis() {
       graph.edges.push(...result.edges)
       graph.roots.push(...result.roots)
       graph.orphans.push(...result.orphans)
+      graph.notes.push(...result.notes)
       completed += count
       refreshTree()
     }
