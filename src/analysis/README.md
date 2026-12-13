@@ -41,7 +41,7 @@ SELECT d.value ->> '$.source' AS source, d.value ->> '$.target' AS target,
        d.value ->> '$.outcome' AS outcome
 FROM relation_batches b, json_each(b.graph, '$.decisions') d
 WHERE b.document_hash = ?1 AND b.sentences_hash = ?2
-  AND b.version = 'logicmap-discourse-1/analysis-3'
+  AND b.version = 'logicmap-discourse-1/analysis-4'
   AND b.start_index <= ?3 - 1 AND b.start_index + b.sentence_count >= ?3
   AND d.value ->> '$.target' = ?3;
 ```

@@ -50,21 +50,63 @@ export async function mountReader(
   const active = new Set<RenderSlot>()
   let zoom = 1
   let selected: string | null = null
-  let hovered: string | null = null
   let target: string | null = null
   let width = 0
+  let currentPage = 1
+  let bottomPage: number | null = null
+  let frame = 0
+
+  // Include the sticky reader controls and, on small screens, the tab bar.
+  function headerHeight() {
+    const toolbar = host.closest('.source-panel')?.querySelector<HTMLElement>('.panelbar')
+    return toolbar ? toolbar.offsetHeight + (parseFloat(getComputedStyle(toolbar).top) || 0) : 0
+  }
+
+  function atBottom() {
+    return window.scrollY + innerHeight >= document.documentElement.scrollHeight - 1
+  }
+  function readingPage() {
+    // Several short pages can fit at the end. Let the pager select any of
+    // them even when the browser cannot scroll the requested page to the top.
+    if (atBottom()) return bottomPage ?? (window.scrollY > 0 ? slots.length : currentPage)
+    bottomPage = null
+    const line = Math.min(innerHeight / 2, headerHeight() + 150)
+    let distance = Infinity
+    let page = currentPage
+    for (const slot of active) {
+      const bounds = slot.shell.getBoundingClientRect()
+      const gap = Math.max(0, bounds.top - line, line - bounds.bottom)
+      if (gap < distance) {
+        distance = gap
+        page = slot.page
+      }
+    }
+    return page
+  }
+  function trackPage() {
+    frame = 0
+    if (!host.clientWidth) return
+    const page = readingPage()
+    if (page !== currentPage) {
+      currentPage = page
+      events.onPageChange?.(currentPage)
+    }
+  }
+  function scheduleTracking() {
+    if (!frame) frame = requestAnimationFrame(trackPage)
+  }
 
   function styleHighlights(scope: HTMLElement) {
     for (const node of scope.querySelectorAll<HTMLElement>('[data-pdf-sentence]')) {
-      node.classList.toggle('logic-pdf-emphasis', node.dataset.pdfSentence === (hovered ?? selected))
+      node.classList.toggle('logic-pdf-emphasis', node.dataset.pdfSentence === selected)
     }
   }
   function reveal() {
-    if (!target) return
+    if (!target || !host.clientWidth) return
     const mark = root.querySelector<HTMLElement>('[data-pdf-sentence="' + CSS.escape(target) + '"]')
     if (mark) {
-      mark.scrollIntoView({ block: 'center', inline: 'nearest' })
       target = null
+      mark.scrollIntoView({ block: 'center', inline: 'nearest' })
     }
   }
   function release(slot: RenderSlot) {
@@ -120,20 +162,34 @@ export async function mountReader(
         span.replaceChildren(content)
       }
       styleHighlights(layerElement)
-      reveal()
+      if (target && sentencePages.get(target) === slot.page) {
+        reveal()
+        target = null
+      }
     } catch (error) {
       if (revision !== slot.revision) return
       slot.shell.textContent = '第 ' + slot.page + ' 页渲染失败。' + (error instanceof Error ? error.message : '')
     }
   }
   function resize() {
+    // Detached readers and hidden tabs have no usable width.
+    if (!host.clientWidth) return
     const style = getComputedStyle(host)
     const available = host.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
     const next = Math.max(100, Math.floor(available * zoom))
     if (width === next) return
+    const anchor = slots[currentPage - 1].shell
+    const before = anchor.getBoundingClientRect()
+    const line = Math.min(innerHeight / 2, Math.max(headerHeight(), before.bottom - 1))
+    const preserve = width && before.top <= line && before.bottom > line
     width = next
     root.style.width = width + 'px'
+    if (preserve) {
+      const after = anchor.getBoundingClientRect()
+      window.scrollBy(0, after.top + (line - before.top) * after.height / before.height - line)
+    }
     for (const slot of active) void render(slot)
+    scheduleTracking()
   }
   resize()
   const sizes = new ResizeObserver(resize)
@@ -151,30 +207,31 @@ export async function mountReader(
         release(slot)
       }
     }
-  }, { root: host, rootMargin: '300px 0px' })
+    scheduleTracking()
+  }, { rootMargin: '800px 0px' })
   for (const { shell } of slots) visible.observe(shell)
-  let currentPage = 1
-  host.addEventListener('scroll', () => {
-    const line = host.getBoundingClientRect().top + Math.min(host.clientHeight / 3, 150)
-    for (const slot of active) {
-      const bounds = slot.shell.getBoundingClientRect()
-      if (bounds.top <= line && bounds.bottom >= line && slot.page !== currentPage) {
-        currentPage = slot.page
-        events.onPageChange?.(currentPage)
-        break
-      }
-    }
-  }, { passive: true, signal: lifetime.signal })
+  const passive = { passive: true, signal: lifetime.signal }
+  window.addEventListener('scroll', scheduleTracking, passive)
+  // A late text layer must never take the reader back after manual scrolling.
+  const cancelReveal = () => { target = null }
+  window.addEventListener('wheel', cancelReveal, passive)
+  window.addEventListener('touchmove', cancelReveal, passive)
+  window.addEventListener('keydown', cancelReveal, passive)
+  window.addEventListener('pointerdown', cancelReveal, passive)
+  function scrollToPage(page: number) {
+    const shell = slots[page - 1]?.shell
+    if (!shell || !host.clientWidth) return
+    window.scrollBy(0, shell.getBoundingClientRect().top - headerHeight())
+    bottomPage = atBottom() ? page : null
+    scheduleTracking()
+  }
   const getHit = (node: EventTarget | null) => node instanceof Element
     ? node.closest<HTMLElement>('[data-pdf-sentence]')?.dataset.pdfSentence ?? null : null
-  const setHover = (id: string | null) => {
-    if (id === hovered) return
-    hovered = id
-    styleHighlights(root)
-    events.onHover(id)
-  }
-  root.addEventListener('pointerover', e => setHover(getHit(e.target)), { signal: lifetime.signal })
-  root.addEventListener('pointerleave', () => setHover(null), { signal: lifetime.signal })
+  // A stationary pointer also receives pointerover as text scrolls under it.
+  root.addEventListener('pointermove', e => {
+    if (e.pointerType !== 'touch' && (e.movementX || e.movementY)) events.onHover(getHit(e.target))
+  }, passive)
+  root.addEventListener('pointerleave', () => events.onHover(null), passive)
   root.addEventListener('click', e => {
     const id = getHit(e.target)
     if (id) events.onSelect(id)
@@ -182,18 +239,21 @@ export async function mountReader(
 
   return {
     select(id, scroll = false) {
-      selected = id
-      target = scroll ? id : null
-      styleHighlights(root)
-      if (target) {
-        const page = sentencePages.get(target)
-        if (page) slots[page - 1].shell.scrollIntoView({ block: 'start', inline: 'nearest' })
+      if (id !== selected) {
+        selected = id
+        styleHighlights(root)
+      }
+      if (!scroll || !id || !host.clientWidth) return
+      target = id
+      const page = sentencePages.get(id)
+      if (page) {
         reveal()
+        if (target) scrollToPage(page)
       }
     },
     goToPage(page) {
       target = null
-      slots[page - 1]?.shell.scrollIntoView({ block: 'start', inline: 'nearest' })
+      scrollToPage(page)
     },
     setZoom(scale) {
       if (!Number.isFinite(scale)) return
@@ -202,6 +262,7 @@ export async function mountReader(
     },
     destroy() {
       lifetime.abort()
+      cancelAnimationFrame(frame)
       visible.disconnect()
       sizes.disconnect()
       for (const slot of slots) release(slot)
