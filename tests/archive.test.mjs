@@ -140,22 +140,24 @@ test('the file list pages through all uploads in order', async t => {
   assert.equal((await page(-1)).status, 400);
 });
 
-test('deletion during reopen revokes ownership even if another account re-uploads the PDF', async t => {
-  const { env } = await setup(t);
-  await open(env, { headers: { 'X-File-Name': 'alice.pdf' } });
-  const replacement = { head: async key => {
-    await env.PDFS.delete(key);
-    await env.DB.prepare('DELETE FROM documents WHERE hash = ?').bind(hash(pdf)).run();
-    await open(env, { headers: { ...bob, 'X-File-Name': 'bob.pdf' } });
-    return env.PDFS.head(key);
-  } };
-  const response = await library({ ...env, PDFS: replacement }, 'reopen');
-  assert.equal(response.status, 404);
-  assert.deepEqual(await files(env), []);
-  assert.equal((await library(env, 'file')).status, 404);
-  assert.equal(await env.DB.prepare('SELECT COUNT(*) AS n FROM document_names').first('n'), 1);
-  assert.deepEqual((await files(env, bob)).map(file => file.name), ['bob.pdf']);
-});
+for (const [route, method] of [['reopen', 'head'], ['file', 'get']]) {
+  test(`deletion during ${route} revokes ownership even if another account re-uploads the PDF`, async t => {
+    const { env } = await setup(t);
+    await open(env, { headers: { 'X-File-Name': 'alice.pdf' } });
+    const replacement = { [method]: async key => {
+      await env.PDFS.delete(key);
+      await env.DB.prepare('DELETE FROM documents WHERE hash = ?').bind(hash(pdf)).run();
+      await open(env, { headers: { ...bob, 'X-File-Name': 'bob.pdf' } });
+      return env.PDFS[method](key);
+    } };
+    const response = await library({ ...env, PDFS: replacement }, route);
+    assert.equal(response.status, 404);
+    assert.deepEqual(await files(env), []);
+    assert.equal((await library(env, 'file')).status, 404);
+    assert.equal(await env.DB.prepare('SELECT COUNT(*) AS n FROM document_names').first('n'), 1);
+    assert.deepEqual((await files(env, bob)).map(file => file.name), ['bob.pdf']);
+  });
+}
 
 test('library access requires the current account and a live, owned upload', async t => {
   const { env, upstream } = await setup(t);

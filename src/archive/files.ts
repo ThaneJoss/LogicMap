@@ -68,6 +68,13 @@ export async function readFile(request: Request, env: ArchiveBindings, userId: s
   await requireFile(env.DB, userId, hash)
   const object = await env.PDFS.get(hash + '.pdf')
   if (!object) throw unavailable()
+  // The same hash may now refer to another account's upload after admin deletion.
+  try {
+    await requireFile(env.DB, userId, hash)
+  } catch (error) {
+    await object.body.cancel()
+    throw error
+  }
   // Workers and the DOM type the end of the same stream differently. Stream it without buffering a second PDF.
   return new Response(object.body as unknown as ReadableStream<Uint8Array>, { headers: {
     'Content-Type': 'application/pdf',
