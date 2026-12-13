@@ -54,7 +54,9 @@ test('rejects invalid ranges, malformed text and duplicate IDs before inference'
     '{', { ...base, start: 1 }, { ...base, count: 13 },
     { ...base, sentences: [] }, { ...base, sentences: [sentence, sentence] },
     { ...base, sentences: [{ ...sentence, text: '   ' }] },
-    { ...base, sentences: [{ ...sentence, page: 0 }] }
+    { ...base, sentences: [{ ...sentence, page: 0 }] },
+    { ...base, sentences: [{ ...sentence, block: 'untrusted metadata' }] },
+    { ...base, sentences: [{ ...sentence, block: { item: true } }] }
   ]) {
     const response = await analyze(invalid);
     assert.equal(response.status, 400);
