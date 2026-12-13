@@ -160,10 +160,10 @@ export function renderTree(
         details.append(contextLinks(before, 'source'))
         const main = before.find(edge => edge.primary)
         if (main?.parentConfidence !== undefined) {
-          details.append(element('p', 'empty', '前文选择 ' + main.parentConfidence.toFixed(2) + ' · 关系类型 ' + main.confidence.toFixed(2)))
+          details.append(element('p', '', '前文选择 ' + main.parentConfidence.toFixed(2) + ' · 关系类型 ' + main.confidence.toFixed(2)))
         }
       } else if (note?.kind === 'passage') {
-        details.append(element('p', 'empty', '本句承接以下整段内容。'))
+        details.append(element('p', '', '本句承接以下几句的共同内容。'))
         for (const source of note.sources) {
           const action = element('button', 'context-link')
           action.type = 'button'
@@ -173,7 +173,7 @@ export function renderTree(
         }
       } else {
         const reason = note ? rootLabels[note.kind] : orphans.has(sentence.id) ? '尚未确定承接对象。' : '这句话是此分支的起点。'
-        details.append(element('p', 'empty', reason))
+        details.append(element('p', '', reason))
       }
       details.append(element('p', 'link-heading', '后续展开'))
       if (after.length) details.append(contextLinks(after, 'target'))
