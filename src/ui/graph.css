@@ -1,0 +1,71 @@
+.graph-tools, .graph-legend, .graph-legend span, .graph-focus { display: flex; align-items: center }
+.graph-tools {
+  justify-content: space-between; gap: .35rem; flex-wrap: wrap; padding: .32rem 1rem;
+  background: var(--paper); color: var(--steel); border-bottom: 1px solid var(--line); font-size: .86rem;
+}
+.graph-legend { gap: .9rem }
+.graph-legend span { gap: .36rem }
+.graph-legend span::before { content: ''; width: 1.3rem; border-top: 2px solid var(--brand) }
+.graph-legend .cross::before { border-top: 2px dashed var(--cross) }
+.graph-focus {
+  background: transparent; color: var(--steel); border: 1px solid transparent; border-radius: 6px;
+  padding: .23rem .46rem; gap: .3rem;
+}
+.graph-focus:hover, .graph-focus[aria-pressed=true] { color: var(--brand); background: var(--pale) }
+.graph-focus[aria-pressed=true] { border-color: #bdd1f6 }
+#forest[data-view=graph] { padding: .35rem .65rem .6rem .25rem }
+.sentence-graph {
+  --route-main: #829cc6; --route-active: var(--brand); --route-cross: var(--cross); --route-review: #986315;
+  position: relative; isolation: isolate;
+}
+.sentence-graph svg { position: absolute; left: 0; top: 0; pointer-events: none; z-index: -1 }
+.route { fill: none; stroke-width: 1.65px; stroke: var(--route-main); marker-end: url(#arrow-main) }
+.route.active { stroke: var(--route-active); stroke-width: 2.5px; marker-end: url(#arrow-active) }
+.route.cross { stroke: var(--route-cross); marker-end: url(#arrow-cross); stroke-dasharray: 4 3 }
+.route.review { stroke: var(--route-review); marker-end: url(#arrow-review) }
+.graph-point {
+  display: flex; position: relative; align-items: center; height: var(--row-height); width: 100%;
+  padding: 0 0 0 128px; border: 0; background: transparent; text-align: left; color: var(--ink);
+}
+.sentence-graph:not(.focused) .graph-point { content-visibility: auto }
+.graph-point:focus-visible { outline-offset: -2px }
+.graph-dot {
+  position: absolute; left: var(--x); transform: translateX(-50%); width: 37px; height: 37px;
+  display: grid; place-content: center; border-radius: 50%; border: 1.5px solid #88a4cc;
+  font: 650 13px/1 system-ui, sans-serif; font-variant-numeric: tabular-nums;
+  color: #335681; background: var(--paper);
+}
+.graph-dot.wide-id { font-size: 11px; letter-spacing: -.045em }
+.orphan .graph-dot { border-color: #c48a39; color: #855514; background: #fff8e9 }
+.neighbour .graph-dot { border-color: var(--brand); color: var(--brand); background: var(--pale) }
+.graph-point[aria-current] .graph-dot {
+  border-color: var(--brand); background: var(--brand); color: white;
+  box-shadow: 0 0 0 4px rgb(37 90 203 / 12%);
+}
+.graph-copy { min-width: 0; width: 100%; border-radius: 9px; padding: .3rem .65rem }
+.graph-point[aria-current] .graph-copy { background: var(--pale); box-shadow: inset 0 0 0 1px #c6d8fc }
+.graph-role { display: flex; gap: .68rem; font-size: .86rem; color: #435e83; line-height: 1.52; margin-bottom: .11rem; overflow: hidden }
+.graph-role > span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden }
+.graph-role > :first-child { flex-shrink: 0; max-width: 100% }
+.graph-role .cross { color: var(--cross) }
+.graph-role .graph-section { color: var(--steel) }
+.orphan .graph-role { color: var(--route-review) }
+.graph-excerpt {
+  display: -webkit-box; overflow: hidden; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow-wrap: anywhere; font-size: .93rem; line-height: 1.44;
+}
+@container map (max-width: 380px) {
+  .map-scroll { scrollbar-gutter: auto }
+  .graph-role { font-size: .82rem }
+  .graph-tools { padding-inline: .55rem; font-size: .83rem }
+  .graph-legend { gap: .55rem }
+  .graph-legend span::before { width: 1rem }
+  .graph-copy { padding-inline: .38rem }
+  #forest[data-view=graph] { padding-inline: 0 .25rem }
+}
+
+.focused .graph-point { min-height: var(--row-height); height: auto; padding-block: .28rem }
+.focused .graph-excerpt { display: block }
+.focused .graph-role { flex-wrap: wrap; row-gap: 0 }
+.focused .graph-relation { white-space: normal; overflow-wrap: anywhere }
+.focused .graph-point[aria-current] .graph-copy { box-shadow: inset 0 0 0 1px #aac6ff }

@@ -10,8 +10,7 @@ import { annotateExample, exampleFile } from './example'
 import { createLibrary } from './library'
 import { byId, element, emptyGraph } from './model'
 import type { Graph } from './model'
-import { renderTree } from './tree'
-import type { TreeView } from './tree'
+import { createMap } from './map'
 
 const library = createLibrary(loadDocument, refreshSession)
 const reader = byId('reader')
@@ -28,7 +27,7 @@ let checkFailed = false
 let signingOut: 'pending' | 'failed' | null = null
 let paper: PaperPdf | null = null
 let view: PdfView | null = null
-let tree: TreeView | null = null
+const map = createMap(activate, id => select(id, false))
 let graph: Graph = emptyGraph()
 let completed = 0
 let selected: string | null = null
@@ -72,11 +71,12 @@ function clearWorkspace() {
   pendingDocument = pendingArchive = analysis = null
   input.value = ''
   paper?.destroy()
-  paper = view = tree = original = savedHash = documentToken = selected = null
+  map.clear()
+  paper = view = original = savedHash = documentToken = selected = null
   library.select(null)
   graph = emptyGraph()
   completed = 0
-  for (const id of ['reader', 'forest', 'context-body', 'doc-meta', 'map-meta', 'pagination']) {
+  for (const id of ['reader', 'doc-meta', 'pagination']) {
     byId(id).replaceChildren()
   }
   byId('doc-title').textContent = '交互示例'
@@ -145,9 +145,9 @@ async function logout() {
   }
 }
 
-function show(id: string | null, revealTree: boolean, revealPage: boolean) {
+function show(id: string | null, revealMap: boolean, revealPage: boolean) {
   view?.select(id, revealPage)
-  tree?.show(id, revealTree)
+  map.show(id, revealMap)
 }
 function activate(id: string | null) {
   show(id ?? selected, false, false)
@@ -156,12 +156,9 @@ function select(id: string, fromPaper: boolean) {
   selected = id
   show(id, true, !fromPaper)
 }
-function refreshTree() {
+function refreshMap() {
   if (!paper) return
-  tree = renderTree(byId('forest'), byId('context-body'), paper.sentences, graph, completed,
-    activate, id => select(id, false))
-  byId('map-meta').textContent = completed ? graph.edges.length + ' 条联系 · ' + graph.orphans.length + ' 个分支待核' : ''
-  tree.show(selected)
+  map.update(paper.sentences, graph, completed, selected)
 }
 function updatePage(page: number) {
   currentPage = page
@@ -278,7 +275,8 @@ async function loadDocument(file?: File | LibraryFile) {
     const isExample = !file
     completed = isExample ? paper.sentences.length : 0
     graph = isExample ? annotateExample(paper.sentences) : emptyGraph()
-    selected = (isExample ? paper.sentences[1] : paper.sentences[0])?.id ?? null
+    // Open the sample where two findings converge on one conclusion.
+    selected = graph.edges.find(edge => !edge.primary)?.target ?? paper.sentences[0]?.id ?? null
     setPane('paper')
     reader.replaceChildren(host)
     byId('doc-title').textContent = isExample ? '交互示例' : source.name
@@ -290,7 +288,7 @@ async function loadDocument(file?: File | LibraryFile) {
     byId<HTMLSelectElement>('zoom').value = '1'
     updatePage(1)
     notice('analysis-status')
-    refreshTree()
+    refreshMap()
     show(selected, false, false)
     notice('upload-status')
     if (file) void saveDocument()
@@ -328,7 +326,7 @@ async function saveDocument() {
     if (controller.signal.aborted) return
     graph = saved.graph
     completed = saved.completed
-    refreshTree()
+    refreshMap()
     documentToken = saved.token
     savedHash = saved.hash
     library.select(savedHash)
@@ -378,9 +376,9 @@ async function runAnalysis() {
       graph.orphans.push(...result.orphans)
       graph.notes.push(...result.notes)
       completed += count
-      refreshTree()
+      refreshMap()
     }
-    notice('analysis-status', '已保存全部 ' + completed + ' 句的分析结果，点击树节点可定位原文。')
+    notice('analysis-status', '已保存全部 ' + completed + ' 句的分析结果，点击关系图或论证块中的句子可定位原文。')
   } catch (error) {
     if (controller.signal.aborted) return
     if (error instanceof LoginRequiredError) return sessionExpired()
@@ -458,7 +456,7 @@ byId('tab-map').addEventListener('click', () => {
   if (readingPosition) return
   readingPosition = { y: window.scrollY, id: selected }
   setPane('map')
-  tree?.show(selected, true)
+  map.show(selected, true)
 })
 void refreshSession()
 void loadDocument()

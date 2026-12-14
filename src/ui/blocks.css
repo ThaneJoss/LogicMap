@@ -1,0 +1,38 @@
+.reading-blocks { display: grid; grid-template-columns: minmax(0, 1fr); gap: .9rem }
+.reading-block { background: var(--paper); border: 1px solid var(--line); border-radius: 12px }
+.reading-block.current-block { border-color: #b9cef5 }
+.block-heading {
+  display: flex; align-items: center; gap: .7rem; width: 100%; min-height: 44px;
+  border: 0; border-radius: 11px; padding: .5rem .95rem; background: transparent;
+  color: var(--ink); text-align: left; font-weight: 650;
+}
+.block-heading::after {
+  content: ''; flex: none; width: .48rem; height: .48rem; margin: 0 .16rem .2rem 0;
+  border: solid var(--steel); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg);
+}
+.block-heading[aria-expanded=false]::after { transform: rotate(-45deg); margin-block: 0 }
+.block-heading:hover { background: var(--base) }
+.block-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.block-range { flex: none; font-size: .9rem; font-weight: 500; color: var(--steel); font-variant-numeric: tabular-nums }
+.block-body { margin: 0; list-style: none; padding: 0; border-top: 1px solid var(--line) }
+.block-row { position: relative; padding: .55rem .95rem .72rem; overflow-wrap: anywhere }
+.block-row + .block-row { border-top: 1px solid var(--line) }
+.block-row:last-child { border-radius: 0 0 11px 11px }
+.block-row:has(.block-sentence:hover) { background: var(--base) }
+.block-row:has([aria-current]) { background: var(--pale); box-shadow: inset 3px 0 var(--brand) }
+.block-meta, .block-links, .block-relation { display: flex; align-items: baseline; gap: .2rem .65rem }
+.block-meta { min-height: 1.6rem; color: var(--steel); font-size: .9rem }
+.block-meta .sid { flex: none; font-size: .88rem; color: var(--brand) }
+.block-links, .block-relation { flex-wrap: wrap; min-width: 0 }
+.block-relation > span { font-weight: 600 }
+.block-source {
+  position: relative; z-index: 1; min-height: 1.65rem; padding: 0;
+  border: none; background: none; color: var(--steel); white-space: nowrap;
+}
+.block-source span { color: var(--brand); text-decoration: underline; text-underline-offset: .2em }
+.block-source:hover { color: var(--brand) }
+.block-sentence {
+  display: block; width: 100%; text-align: left; padding: 0; margin-top: .15rem;
+  font-size: .98rem; line-height: 1.55; color: var(--ink); border: 0; background: none;
+}
+.block-sentence::after { content: ''; position: absolute; inset: 0 }

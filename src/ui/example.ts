@@ -1,5 +1,5 @@
-import { RELATIONS } from '../analysis/relations'
-import type { RelationId } from '../analysis/relations'
+import { RELATIONS } from '../analysis/relations.ts'
+import type { RelationId } from '../analysis/relations.ts'
 import type { Graph, Sentence } from './model'
 
 const lines = [
