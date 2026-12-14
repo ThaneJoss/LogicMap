@@ -2,7 +2,7 @@
   color-scheme: light;
   font-family: Inter, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
   --base: #f6f7f9; --paper: #fff; --ink: #182230; --steel: #526075;
-  --line: #e2e6ec; --brand: #255acb; --pale: #edf3ff; --green: #215e4a;
+  --line: #e2e6ec; --brand: #255acb; --pale: #edf3ff; --green: #215e4a; --cross: #087568;
   color: var(--ink); background: var(--base); font-synthesis: none;
 }
 *, *::before, *::after { box-sizing: border-box }
@@ -73,7 +73,27 @@ h1, h2, h3, h4, p { margin: 0 }
 .panelbar { flex: 0 0 auto; min-height: 54px; padding: .45rem 1.15rem; border-bottom: 1px solid var(--line); gap: .45rem; flex-wrap: wrap }
 .panelbar h3 { display: flex; align-items: center; gap: .58rem; font-size: .98rem; font-weight: 620 }
 .ink-dot { width: .52rem; height: .52rem; border-radius: 2px; background: #344f71 }
-.tree-symbol { font-size: 1.2rem; color: var(--brand); line-height: 1 }
+.map-panel { container: map / inline-size }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
+.map-bar { padding: .43rem .85rem; gap: .55rem }
+.map-views { display: flex; gap: .12rem; background: #f0f3f8; border-radius: 9px; padding: 3px }
+.map-views button {
+  display: inline-flex; align-items: center; justify-content: center; gap: .36rem;
+  border: none; border-radius: 7px; color: var(--steel); background: transparent;
+  padding: .36rem .72rem; font-size: .91rem; line-height: 1.48; font-weight: 570;
+}
+.map-views button:hover { color: var(--brand) }
+.map-views [aria-pressed=true] { background: white; color: var(--brand); box-shadow: 0 1px 4px #14235020 }
+.map-views svg, .graph-focus svg {
+  width: 1.08rem; height: 1.08rem; fill: none; stroke: currentColor;
+  stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.65;
+}
+@container map (max-width: 430px) {
+  .map-bar { padding-inline: .6rem }
+  .map-views { flex: 1 }
+  .map-views button { flex: auto; padding-inline: .32rem }
+  #map-meta { display: none }
+}
 #reader { min-width: 0; min-height: 0 }
 /* Only zooming past fit-width needs a local scrollbar. The document owns vertical scrolling. */
 .pdf-host { width: 100%; overflow-x: auto; overflow-y: hidden }
@@ -99,15 +119,25 @@ h1, h2, h3, h4, p { margin: 0 }
 .toggle:hover { background: #e7edf4 }
 .toggle[aria-expanded=false] { transform: rotate(-90deg) }
 .leaf-dot::after { content: ''; border-radius: 99px; width: 5px; height: 5px; background: #8496ab }
-.context { border-top: 1px solid var(--line); padding: .95rem 1.15rem; flex: 0 0 min(38%, 340px); min-height: 0; overflow: auto; scrollbar-gutter: stable }
-.context h4 { font-size: .98rem }
-.context-caption { display: flex; gap: .6rem; align-items: center; margin-top: .55rem; font-size: .85rem; color: var(--steel) }
-.context-text { margin-top: .35rem; color: #253547; font-size: .96rem; overflow-wrap: anywhere }
-.link-heading { font-weight: 620; font-size: .87rem; margin: .7rem 0 .1rem }
-.context-link { border: none; text-align: left; background: transparent; color: #345b99; display: flex; align-items: baseline; gap: .55rem; width: 100%; padding: .32rem 0; font-size: .86rem }
-.context-link > :not(.excerpt) { flex-shrink: 0 }
+.context {
+  border-top: 1px solid #d6dfeb; padding: .9rem 1.15rem; flex: 0 0 min(35%, 320px);
+  min-height: 0; overflow: auto; scrollbar-gutter: stable; overflow-anchor: none; overflow-wrap: anywhere;
+}
+.context-caption { display: flex; gap: .7rem; align-items: center; font-size: .89rem; font-weight: 500; color: var(--steel) }
+.context-caption .sid { font-size: .94rem; color: var(--brand) }
+.context-caption > :not(.context-section) { flex: none }
+.context-section { white-space: nowrap; text-overflow: ellipsis; overflow: hidden }
+.context-text { margin-top: .35rem; color: #253547; font-size: .99rem }
+.link-heading { font-weight: 620; font-size: .9rem; margin: .72rem 0 .1rem }
+.context-link {
+  border: none; text-align: left; background: transparent; color: #345b99; display: flex;
+  align-items: baseline; flex-wrap: wrap; gap: .12rem .55rem; width: 100%; padding: .35rem 0; font-size: .9rem;
+}
+.context-link .sid { font-size: .87rem }
+.context-link .cross { color: var(--cross) }
 .context-link:hover { text-decoration: underline }
-.excerpt { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--steel) }
+.excerpt { flex: 1 1 9rem; min-width: 0; color: var(--steel); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden }
+.scores { margin-top: .8rem; color: var(--steel) }
 .empty { color: var(--steel); font-size: .92rem; margin: .3rem 0 }
 #session-status, #upload-status, #analysis-status { background: var(--pale); color: #29487d; padding: .8rem 1.1rem; overflow-wrap: anywhere }
 #session-status, #upload-status { margin: 0 0 1rem; border-radius: 8px }

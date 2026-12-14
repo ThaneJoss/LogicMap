@@ -27,7 +27,7 @@
     <main id="main" class="shell">
       <section class="intro" aria-labelledby="title">
         <div><h1 id="title">论文<span>逻辑</span>工作台</h1>
-          <p>逐句对照原文与论证树，追踪观点的来处，找到尚未接入主线的分支。</p>
+          <p>从一句结论回看证据，沿着段落读懂作者如何展开论证。</p>
         </div>
         <section class="drop" id="drop" aria-labelledby="library-title">
           <div class="library-bar">
@@ -65,7 +65,7 @@
         <div id="analysis-status" role="status" hidden></div>
         <div class="mobile-switch" aria-label="切换阅读面板">
           <button type="button" id="tab-paper" aria-pressed="true">文稿原文</button>
-          <button type="button" id="tab-map" aria-pressed="false">逻辑关系树</button>
+          <button type="button" id="tab-map" aria-pressed="false">论证结构</button>
         </div>
         <div class="panels" id="panels">
           <section class="source-panel" aria-labelledby="source-title">
@@ -78,11 +78,31 @@
             <div id="reader" tabindex="0" aria-label="文稿阅读区"></div>
           </section>
           <section class="map-panel" aria-labelledby="map-title">
-            <div class="panelbar"><h3 id="map-title"><span class="tree-symbol" aria-hidden="true">⑂</span>逻辑关系树</h3><span id="map-meta"></span></div>
-            <div class="map-scroll" id="map-scroll" tabindex="0" aria-label="逻辑树节点">
+            <div class="panelbar map-bar">
+              <h3 id="map-title" class="sr-only">论证结构</h3>
+              <div class="map-views" role="group" aria-label="论证视图">
+                <button type="button" id="view-graph" aria-pressed="true" aria-controls="forest">
+                  <svg aria-hidden="true" viewBox="0 0 20 20"><path d="m9 6-4 7m6-7 4 7M7 15h6"/><circle cx="10" cy="4" r="2.2"/><circle cx="4.5" cy="15" r="2.2"/><circle cx="15.5" cy="15" r="2.2"/></svg>关系图
+                </button>
+                <button type="button" id="view-blocks" aria-pressed="false" aria-controls="forest">
+                  <svg aria-hidden="true" viewBox="0 0 20 20"><rect x="2.5" y="2.5" width="15" height="6" rx="1.6"/><rect x="2.5" y="11.5" width="15" height="6" rx="1.6"/></svg>论证块
+                </button>
+                <button type="button" id="view-tree" aria-pressed="false" aria-controls="forest">
+                  <svg aria-hidden="true" viewBox="0 0 20 20"><path d="M3 3v12h4m-4-6h4m3 0h7m-7 6h7M3 3h14"/></svg>大纲
+                </button>
+              </div>
+              <span id="map-meta"></span>
+            </div>
+            <div class="graph-tools" id="graph-tools" hidden>
+              <div class="graph-legend"><span>主要承接</span><span class="cross">交叉联系</span></div>
+              <button type="button" class="graph-focus" id="graph-focus" aria-pressed="false" aria-controls="forest">
+                <svg aria-hidden="true" viewBox="0 0 20 20"><path d="M3 7V3h4m6 0h4v4m0 6v4h-4m-6 0H3v-4"/><circle cx="10" cy="10" r="3"/></svg>聚焦本句
+              </button>
+            </div>
+            <div class="map-scroll" id="map-scroll" tabindex="0" aria-label="论证结构">
               <div id="forest"></div>
             </div>
-            <section class="context" aria-labelledby="context-title"><h4 id="context-title">句子上下文</h4><div id="context-body"></div></section>
+            <section class="context" aria-label="句子上下文" id="context-body"></section>
           </section>
         </div>
       </section>
